@@ -11,8 +11,8 @@ import { createAdminConfigRepository } from './db/repositories/admin-config.js';
 import { registerSecurity } from './security.js';
 import { randomBytes, createHash } from 'node:crypto';
 
-export function buildApp({ config, db, logger = true, captchaVerifier, capVerifier } = {}) {
-  const app = Fastify({ logger, trustProxy: config?.trustProxy ?? false });
+export function buildApp({ config, db, logger = true, https, captchaVerifier, capVerifier } = {}) {
+  const app = Fastify({ logger, trustProxy: config?.trustProxy ?? false, ...(https ? { https } : {}) });
   const verifier = captchaVerifier || capVerifier || createCaptchaVerifier({
     provider: config?.captchaProvider || 'none', serverUrl: config?.capServerUrl,
     verifyPath: config?.capVerifyPath, secret: config?.capSecret,

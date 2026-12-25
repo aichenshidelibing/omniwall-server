@@ -34,7 +34,7 @@ function passwordMatches(password, expected) {
   return password.length === expected.length && timingSafeEqual(Buffer.from(password), Buffer.from(expected));
 }
 function jsonBody(request) { return request.body && typeof request.body === 'object' ? request.body : {}; }
-function setCookie(reply, value, maxAge) { reply.header('set-cookie', `${COOKIE}=${encodeURIComponent(value)}; Path=/admin; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); }
+function setCookie(reply, value, maxAge, secure = false) { reply.header('set-cookie', `${COOKIE}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`); }
 
 export function registerAdminRoutes(app, { db, config }) {
   const username = config.adminUsername;
@@ -66,12 +66,12 @@ export function registerAdminRoutes(app, { db, config }) {
     const sid = randomBytes(32).toString('base64url');
     const csrf = randomBytes(32).toString('base64url');
     db.prepare('INSERT INTO admin_sessions (id_hash, username, csrf_token, expires_at) VALUES (?, ?, ?, ?)').run(hash(sid), username, csrf, Math.floor(Date.now() / 1000) + SESSION_TTL);
-    setCookie(reply, sid, SESSION_TTL);
+    setCookie(reply, sid, SESSION_TTL, Boolean(config.https || request.protocol === 'https'));
     return { ok: true, username, csrfToken: csrf, expiresIn: SESSION_TTL };
   });
   app.post('/api/admin/logout', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
     db.prepare('DELETE FROM admin_sessions WHERE id_hash = ?').run(hash(parseCookie(request.headers.cookie)[COOKIE]));
-    setCookie(reply, '', 0);
+    setCookie(reply, '', 0, Boolean(config.https || request.protocol === 'https'));
     return { ok: true };
   });
   app.get('/api/admin/session', { preHandler: requireSession }, async request => ({ authenticated: true, username: request.adminSession.username, csrfToken: request.adminSession.csrf_token, expiresAt: request.adminSession.expires_at }));

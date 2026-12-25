@@ -1,0 +1,22 @@
+services:
+  omniwall:
+    image: omniwall-server:latest
+    build: .
+    container_name: omniwall
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 18080
+      DATABASE_PATH: /app/data/omniwall.sqlite
+    ports:
+      - "${OMNIWALL_PORT_BINDING:-18080}:18080"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:18080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
