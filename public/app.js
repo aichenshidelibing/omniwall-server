@@ -111,8 +111,17 @@
     if (fb) fb.textContent = brandName;
 
     const logoUrl = store.pub.siteLogoUrl || '';
-    const fav = $('#site-favicon');
-    if (fav) fav.href = logoUrl || DEFAULT_FAVICON_URL;
+    const iconHref = logoUrl || DEFAULT_FAVICON_URL;
+    if (store.lastFaviconHref !== iconHref) {
+      store.lastFaviconHref = iconHref;
+      $$('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]', document.head).forEach((el) => el.remove());
+      for (const rel of ['icon', 'shortcut icon', 'apple-touch-icon']) {
+        const link = document.createElement('link');
+        link.rel = rel;
+        link.href = iconHref;
+        document.head.appendChild(link);
+      }
+    }
     const glyph = $('#brand-glyph');
     if (glyph) {
       if (logoUrl) {

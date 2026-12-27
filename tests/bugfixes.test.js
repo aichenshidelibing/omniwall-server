@@ -295,6 +295,14 @@ describe('comprehensive bugfix regressions', () => {
     expect(pubAfterUpload.siteLogoSource).toBe('upload');
     expect(pubAfterUpload.siteLogoUrl).toContain('/api/public/logo?v=');
 
+    // Browser tab favicon: /favicon.ico returns uploaded image and HTML injects versioned logo URL
+    const favAfterUpload = await app.inject({ method: 'GET', url: '/favicon.ico' });
+    expect(favAfterUpload.statusCode).toBe(200);
+    expect(favAfterUpload.headers['content-type']).toContain('image/jpeg');
+    const htmlAfterUpload = await app.inject({ method: 'GET', url: '/' });
+    expect(htmlAfterUpload.statusCode).toBe(200);
+    expect(htmlAfterUpload.body).toContain(`href="${pubAfterUpload.siteLogoUrl}"`);
+
     // Reject script-injected SVG
     const badSvg = Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64');
     const rejSvg = await app.inject({

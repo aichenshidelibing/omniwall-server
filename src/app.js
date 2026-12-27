@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash } from 'node:crypto';
@@ -217,8 +218,73 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   registerSecurity(app, { db, config: runtimeConfig });
   const publicRoot = join(fileURLToPath(new URL('..', import.meta.url)), 'public');
   app.register(fastifyStatic, { root: publicRoot });
+  const indexHtmlTemplate = readFileSync(join(publicRoot, 'index.html'), 'utf8');
+  const DEFAULT_FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0071e3"/><rect x="12" y="15" width="40" height="34" rx="8" fill="none" stroke="#fff" stroke-width="4"/><circle cx="24" cy="27" r="3.5" fill="#fff"/><path d="M52 40 41 29 19 49" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const escapeAttr = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  const page = async (_request, reply) => reply.sendFile('index.html', publicRoot);
+  const readUploadedLogo = () => {
+    try {
+      const row = db?.prepare("SELECT value FROM settings WHERE key = 'admin.siteLogo'").get();
+      if (!row) return null;
+      const parsed = JSON.parse(row.value);
+      return parsed?.mime && parsed?.data ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const resolvePublicLogo = () => {
+    const uploaded = readUploadedLogo();
+    if (uploaded) {
+      return {
+        siteLogoUrl: `/api/public/logo?v=${uploaded.updatedAt || 1}`,
+        siteLogoSource: 'upload',
+        uploaded
+      };
+    }
+    if (runtimeConfig.siteFavicon) {
+      return {
+        siteLogoUrl: runtimeConfig.siteFavicon,
+        siteLogoSource: 'url',
+        uploaded: null
+      };
+    }
+    return {
+      siteLogoUrl: '',
+      siteLogoSource: 'default',
+      uploaded: null
+    };
+  };
+
+  const page = async (_request, reply) => {
+    const { siteLogoUrl } = resolvePublicLogo();
+    const iconHref = escapeAttr(siteLogoUrl || '/favicon.ico');
+    const title = escapeAttr(runtimeConfig.siteName || 'OmniWall');
+    const html = indexHtmlTemplate
+      .replace('<title>OmniWall</title>', `<title>${title}</title>`)
+      .replaceAll('href="/favicon.ico"', `href="${iconHref}"`);
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    reply.header('Cache-Control', 'no-cache');
+    return reply.send(html);
+  };
+  app.get('/favicon.ico', async (_request, reply) => {
+    const { uploaded } = resolvePublicLogo();
+    if (uploaded) {
+      reply.header('Content-Type', uploaded.mime);
+      reply.header('Cache-Control', 'no-cache, must-revalidate');
+      if (uploaded.mime === 'image/svg+xml') {
+        reply.header('Content-Security-Policy', 'sandbox');
+      }
+      return reply.send(Buffer.from(uploaded.data, 'base64'));
+    }
+    if (runtimeConfig.siteFavicon && /^https?:\/\//i.test(runtimeConfig.siteFavicon)) {
+      reply.header('Cache-Control', 'no-cache');
+      return reply.redirect(runtimeConfig.siteFavicon, 302);
+    }
+    reply.header('Content-Type', 'image/svg+xml; charset=utf-8');
+    reply.header('Cache-Control', 'no-cache');
+    return reply.send(DEFAULT_FAVICON_SVG);
+  });
   app.get('/', page);
   app.get('/admin', async (request, reply) => {
     if (runtimeConfig.adminAllowLegacyPath) return page(request, reply);
@@ -237,32 +303,17 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/healthz', async () => ({ status: 'ok' }));
   app.get('/api/public/logo', async (_request, reply) => {
-    try {
-      const row = db?.prepare("SELECT value FROM settings WHERE key = 'admin.siteLogo'").get();
-      if (!row) return reply.code(404).send({ error: 'logo_not_found' });
-      const parsed = JSON.parse(row.value);
-      if (!parsed?.mime || !parsed?.data) return reply.code(404).send({ error: 'logo_not_found' });
-      reply.header('Content-Type', parsed.mime);
-      reply.header('Cache-Control', 'public, max-age=300');
-      if (parsed.mime === 'image/svg+xml') {
-        reply.header('Content-Security-Policy', 'sandbox');
-      }
-      return reply.send(Buffer.from(parsed.data, 'base64'));
-    } catch {
-      return reply.code(404).send({ error: 'logo_not_found' });
+    const parsed = readUploadedLogo();
+    if (!parsed) return reply.code(404).send({ error: 'logo_not_found' });
+    reply.header('Content-Type', parsed.mime);
+    reply.header('Cache-Control', 'public, max-age=60, must-revalidate');
+    if (parsed.mime === 'image/svg+xml') {
+      reply.header('Content-Security-Policy', 'sandbox');
     }
+    return reply.send(Buffer.from(parsed.data, 'base64'));
   });
   app.get('/api/public/config', async () => {
-    let uploaded = null;
-    try {
-      const row = db?.prepare("SELECT value FROM settings WHERE key = 'admin.siteLogo'").get();
-      if (row) uploaded = JSON.parse(row.value);
-    } catch {}
-    const hasUpload = Boolean(uploaded?.mime && uploaded?.data);
-    const siteLogoUrl = hasUpload
-      ? `/api/public/logo?v=${uploaded.updatedAt || 1}`
-      : (runtimeConfig.siteFavicon || '');
-    const siteLogoSource = hasUpload ? 'upload' : (runtimeConfig.siteFavicon ? 'url' : 'default');
+    const { siteLogoUrl, siteLogoSource } = resolvePublicLogo();
     return {
       siteName: runtimeConfig.siteName || 'OmniWall',
       siteFavicon: runtimeConfig.siteFavicon || '',
