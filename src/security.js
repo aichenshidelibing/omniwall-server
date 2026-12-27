@@ -19,10 +19,28 @@ function originOf(url) {
 }
 
 function buildCsp(config) {
+  const isCap = String(config.captchaProvider || '').toLowerCase() === 'cap';
   const capOrigin = originOf(config.capServerUrl);
-  const scriptSrc = ["'self'", "'wasm-unsafe-eval'", 'https://challenges.cloudflare.com', 'https://cdn.jsdelivr.net', capOrigin].filter(Boolean).join(' ');
-  const connectSrc = ["'self'", 'https://challenges.cloudflare.com', 'https://cdn.jsdelivr.net', capOrigin].filter(Boolean).join(' ');
-  const frameSrc = ['https://challenges.cloudflare.com', capOrigin].filter(Boolean).join(' ');
+  const scriptSrc = [
+    "'self'",
+    ...(isCap ? ["'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'", 'blob:'] : ["'wasm-unsafe-eval'"]),
+    'https://challenges.cloudflare.com',
+    'https://cdn.jsdelivr.net',
+    capOrigin
+  ].filter(Boolean).join(' ');
+  const connectSrc = [
+    "'self'",
+    ...(isCap ? ['blob:', 'data:'] : []),
+    'https://challenges.cloudflare.com',
+    'https://cdn.jsdelivr.net',
+    capOrigin
+  ].filter(Boolean).join(' ');
+  const frameSrc = [
+    "'self'",
+    ...(isCap ? ['blob:', 'data:'] : []),
+    'https://challenges.cloudflare.com',
+    capOrigin
+  ].filter(Boolean).join(' ');
   return [
     "default-src 'self'",
     `script-src ${scriptSrc}`,
@@ -30,6 +48,7 @@ function buildCsp(config) {
     "img-src 'self' https: data:",
     `connect-src ${connectSrc}`,
     `frame-src ${frameSrc}`,
+    `child-src 'self' blob: https://challenges.cloudflare.com${capOrigin ? ` ${capOrigin}` : ''}`,
     "worker-src 'self' blob:",
     "font-src 'self' https:",
     "object-src 'none'",

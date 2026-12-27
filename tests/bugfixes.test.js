@@ -341,6 +341,8 @@ describe('comprehensive bugfix regressions', () => {
     const pub = await app.inject({ method: 'GET', url: '/api/public/config' });
     expect(pub.headers['content-security-policy']).toContain('https://cap.example.test');
     expect(pub.headers['content-security-policy']).toContain('worker-src');
+    expect(pub.headers['content-security-policy']).toContain("frame-src 'self' blob: data:");
+    expect(pub.headers['content-security-policy']).toContain("'unsafe-inline'");
     expect(JSON.parse(pub.body)).toMatchObject({ captchaProvider: 'cap', capServerUrl: 'https://cap.example.test', capSiteKey: 'site123' });
 
     // Submit feedback with cap-token -> verifies against /site123/siteverify
