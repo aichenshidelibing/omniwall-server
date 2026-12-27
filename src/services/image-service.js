@@ -100,6 +100,22 @@ function pool(db, key) {
   }
 }
 
+function stalePool(db, key) {
+  try {
+    return db.prepare('SELECT * FROM image_cache_pool WHERE cache_key=? ORDER BY created_at DESC LIMIT 20').all(key).map(asImage);
+  } catch {
+    return [];
+  }
+}
+
+function pruneExpiredCache(db) {
+  if (!db) return;
+  try {
+    db.prepare('DELETE FROM image_cache_pool WHERE expires_at <= CURRENT_TIMESTAMP').run();
+    db.prepare('DELETE FROM recent_images WHERE expires_at <= CURRENT_TIMESTAMP').run();
+  } catch {}
+}
+
 function excluded(db, key) {
   try {
     return new Set(db.prepare('SELECT url FROM recent_images WHERE mode=? AND expires_at>CURRENT_TIMESTAMP').all(key).map((r) => r.url));
@@ -127,6 +143,7 @@ function writePoolBatch(db, key, images, query, orientation, ttl) {
       }
     });
     tx(images);
+    pruneExpiredCache(db);
   } catch {}
 }
 
@@ -215,6 +232,22 @@ export async function fetchRandomImage({
       return { ok: true, image: chosen, cached: false };
     } catch (error) {
       config.logger?.warn?.({ source: name, err: error }, 'image source failed');
+      config.onSourceError?.({ source: name, error: error?.name === 'AbortError' ? 'timeout' : (error?.message || 'network_error') });
+    }
+  }
+
+  if (!reload && !noStore) {
+    if (daily) {
+      try {
+        const latestDaily = asImage(db?.prepare('SELECT * FROM daily_images WHERE orientation=? ORDER BY day DESC LIMIT 1').get(orientation));
+        if (latestDaily) return { ok: true, image: latestDaily, cached: true, stale: true };
+      } catch {}
+    } else {
+      const fallback = stalePool(db, key);
+      if (fallback.length) {
+        const chosen = fallback[Math.floor(Math.random() * fallback.length)];
+        return { ok: true, image: chosen, cached: true, stale: true };
+      }
     }
   }
 

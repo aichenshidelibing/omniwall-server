@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createNotificationService } from '../notifications/service.js';
 import { encryptConfig, decryptConfig } from '../db/repositories/admin-config.js';
+import { NOTIFICATION_EVENTS, getNotificationEvents } from '../notifications/dispatcher.js';
 
 const ALLOWED_PROVIDERS = new Set(['telegram', 'lark', 'dingtalk', 'webhook', 'resend', 'sendgrid']);
 const SECRET_FIELDS = new Set(['token', 'apiKey', 'secret', 'password', 'authorization']);
@@ -82,7 +83,25 @@ export function registerNotificationRoutes(app, { config = {}, db } = {}) {
         });
       }
     }
-    return { notifications: Array.from(dbMap.values()) };
+    return { notifications: Array.from(dbMap.values()), events: getNotificationEvents(db) };
+  });
+
+  app.get('/api/admin/notifications/events', { preHandler: app.adminRequireSession }, async () => ({
+    events: getNotificationEvents(db)
+  }));
+
+  app.put('/api/admin/notifications/events', { preHandler: [app.adminRequireSession, app.adminRequireCsrf, app.adminRequireCaptcha] }, async (request, reply) => {
+    const incoming = request.body?.events;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      return reply.code(400).send({ error: 'events_object_required' });
+    }
+    const current = getNotificationEvents(db);
+    for (const key of Object.keys(NOTIFICATION_EVENTS)) {
+      if (typeof incoming[key] === 'boolean') current[key] = incoming[key];
+    }
+    db.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('notificationEvents', ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP")
+      .run(JSON.stringify(current));
+    return { ok: true, events: current };
   });
 
   app.put('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf, app.adminRequireCaptcha] }, async (request, reply) => {

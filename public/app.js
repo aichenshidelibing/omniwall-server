@@ -13,6 +13,7 @@
     key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/></svg>',
     sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>',
     inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>',
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
   };
 
@@ -48,6 +49,7 @@
       totpEnabled: false,
       needTotp: false,
       notifySelected: 'telegram',
+      cacheTab: 'pool',
       feedbackFilter: '',
       feedbackType: '',
       feedbackSearch: ''
@@ -1390,7 +1392,7 @@ Retry-After: 42
     const navGroups = [
       { label: 'admin.grp.overview', items: [{ id: 'overview', icon: 'grid' }] },
       { label: 'admin.grp.core', items: [{ id: 'providers', icon: 'image' }, { id: 'captcha', icon: 'shield' }, { id: 'notifications', icon: 'bell' }] },
-      { label: 'admin.grp.content', items: [{ id: 'keys', icon: 'key' }, { id: 'presets', icon: 'sliders' }, { id: 'feedback', icon: 'inbox' }] },
+      { label: 'admin.grp.content', items: [{ id: 'keys', icon: 'key' }, { id: 'presets', icon: 'sliders' }, { id: 'cache', icon: 'layers' }, { id: 'feedback', icon: 'inbox' }] },
       { label: 'admin.grp.system', items: [{ id: 'system', icon: 'lock' }] }
     ];
 
@@ -1767,10 +1769,27 @@ Retry-After: 42
         return;
       }
 
-      /* ---- NOTIFICATIONS (ZERO JSON — PURE VISUAL FORMS!) ---- */
+      /* ---- NOTIFICATIONS (ZERO JSON — PURE VISUAL FORMS + EVENT SUBSCRIPTIONS!) ---- */
       if (tab === 'notifications') {
-        const { notifications } = await adminApi('/api/admin/notifications');
+        const { notifications, events } = await adminApi('/api/admin/notifications');
         const map = new Map(notifications.map((n) => [n.provider, n]));
+        const eventState = {
+          admin_entrypoint: true,
+          admin_login: true,
+          ip_blocked: true,
+          source_down: true,
+          api_key_abuse: true,
+          feedback_new: true,
+          ...(events || {})
+        };
+        const eventList = [
+          'admin_entrypoint',
+          'admin_login',
+          'ip_blocked',
+          'source_down',
+          'api_key_abuse',
+          'feedback_new'
+        ];
         const channels = [
           { id: 'telegram', name: 'Telegram', fields: [
             { key: 'token', label: 'admin.notify.tgToken', secret: true, ph: '123456789:AAH...' },
@@ -1862,6 +1881,29 @@ Retry-After: 42
                 </div>
               </form>
             </div>
+
+            <form class="lg-panel stack-lg" id="ev-form">
+              <div>
+                <h2 class="section-title">${esc(t('admin.notify.eventsTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.notify.eventsDesc'))}</p>
+              </div>
+              <div class="event-toggle-grid">
+                ${eventList.map((evKey) => `
+                  <div class="event-toggle-card">
+                    <div class="event-toggle-info">
+                      <strong>${esc(t(`admin.notify.ev.${evKey}`))}</strong>
+                      <p>${esc(t(`admin.notify.ev.${evKey}Desc`))}</p>
+                    </div>
+                    <label class="ios-switch">
+                      <input type="checkbox" name="ev-${evKey}" ${eventState[evKey] ? 'checked' : ''}>
+                    </label>
+                  </div>
+                `).join('')}
+              </div>
+              <div class="row">
+                <button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button>
+              </div>
+            </form>
           `;
 
           $('#ch-grid')?.addEventListener('click', (e) => {
@@ -1906,6 +1948,24 @@ Retry-After: 42
               await adminApi(`/api/admin/notifications/${active.id}`, { method: 'DELETE', requireCaptcha: true });
               toast(t('admin.notify.deleted'), 'ok');
               loadAdminTab('notifications');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+
+          $('#ev-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const f = new FormData(e.target);
+              const nextEvents = {};
+              for (const evKey of eventList) {
+                nextEvents[evKey] = Boolean(f.get(`ev-${evKey}`));
+                eventState[evKey] = nextEvents[evKey];
+              }
+              await adminApi('/api/admin/notifications/events', {
+                method: 'PUT',
+                body: JSON.stringify({ events: nextEvents }),
+                requireCaptcha: true
+              });
+              toast(t('admin.notify.eventsSaved'), 'ok');
             } catch (err) { toast(err.message, 'err'); }
           });
         };
@@ -2069,6 +2129,213 @@ Retry-After: 42
             try {
               await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE', requireCaptcha: true });
               loadAdminTab('presets');
+            } catch (err) { toast(err.message, 'err'); }
+          }
+        };
+        return;
+      }
+
+      /* ---- IMAGE CACHE MANAGER (VISUAL GALLERY + TTL + SCOPED CLEAR) ---- */
+      if (tab === 'cache') {
+        const [cacheData, settingsRes] = await Promise.all([
+          adminApi('/api/admin/cache'),
+          adminApi('/api/admin/settings')
+        ]);
+        const s = settingsRes.settings || {};
+        const sum = cacheData.summary || { poolCount: 0, dailyCount: 0, recentCount: 0, cacheTtlSeconds: 900, recentTtlSeconds: 300 };
+        const poolImages = cacheData.poolImages || [];
+        const dailyImages = cacheData.dailyImages || [];
+        const activeTab = store.admin.cacheTab === 'daily' ? 'daily' : 'pool';
+        const cacheTtl = Number(s.imageCacheTtlSeconds ?? sum.cacheTtlSeconds ?? 900);
+        const recentTtl = Number(s.imageRecentTtlSeconds ?? sum.recentTtlSeconds ?? 300);
+
+        const formatTtl = (sec) => {
+          if (sec >= 86400 && sec % 86400 === 0) return `${sec / 86400}d`;
+          if (sec >= 3600 && sec % 3600 === 0) return `${sec / 3600}h`;
+          if (sec >= 60 && sec % 60 === 0) return `${sec / 60}m`;
+          return `${sec}s`;
+        };
+
+        const renderCacheItems = () => {
+          if (activeTab === 'daily') {
+            if (!dailyImages.length) return `<p class="muted">${esc(t('admin.cache.emptyDaily'))}</p>`;
+            return `
+              <div class="cache-grid">
+                ${dailyImages.map((img) => `
+                  <div class="cache-card">
+                    <div class="cache-thumb">
+                      <img src="${esc(img.url)}" alt="${esc(img.title || img.day)}" loading="lazy" referrerpolicy="no-referrer">
+                      <span class="cache-thumb-badge">${esc((img.source || 'wall').toUpperCase())}</span>
+                    </div>
+                    <div class="cache-meta">
+                      <strong>${esc(img.title || img.day)}</strong>
+                      <small>${esc(t('admin.cache.day'))}: ${esc(img.day)} · ${esc(img.orientation || t('common.all'))}</small>
+                      <small>${esc(t('common.author'))}: ${esc(img.author || '-')}</small>
+                    </div>
+                    <div class="cache-actions">
+                      <a class="btn btn-glass btn-sm" href="${esc(img.url)}" target="_blank" rel="noopener noreferrer">${esc(t('common.openOriginal'))}</a>
+                      <button type="button" class="btn btn-danger btn-sm" data-rm-cache="daily" data-day="${esc(img.day)}" data-ori="${esc(img.orientation || '')}">${esc(t('admin.cache.remove'))}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `;
+          }
+          if (!poolImages.length) return `<p class="muted">${esc(t('admin.cache.emptyPool'))}</p>`;
+          return `
+            <div class="cache-grid">
+              ${poolImages.map((img) => `
+                <div class="cache-card">
+                  <div class="cache-thumb">
+                    <img src="${esc(img.url)}" alt="${esc(img.title || img.query || 'wallpaper')}" loading="lazy" referrerpolicy="no-referrer">
+                    <span class="cache-thumb-badge">${esc((img.source || 'wall').toUpperCase())}</span>
+                  </div>
+                  <div class="cache-meta">
+                    <strong>${esc(img.title || img.query || 'Wallpaper')}</strong>
+                    <small>${esc(t('admin.cache.query'))}: ${esc(img.query || 'wallpaper')} · ${esc(img.orientation || t('common.all'))}</small>
+                    <small>${esc(t('admin.cache.expires'))}: ${esc(img.expires_at || '-')}</small>
+                  </div>
+                  <div class="cache-actions">
+                    <a class="btn btn-glass btn-sm" href="${esc(img.url)}" target="_blank" rel="noopener noreferrer">${esc(t('common.openOriginal'))}</a>
+                    <button type="button" class="btn btn-danger btn-sm" data-rm-cache="pool" data-ckey="${esc(img.cache_key)}" data-url="${esc(img.url)}">${esc(t('admin.cache.remove'))}</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        };
+
+        body.innerHTML = `
+          <div class="lg-panel stack-lg">
+            <div class="row-between">
+              <div>
+                <h2 class="section-title">${esc(t('admin.cacheTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.cacheDesc'))}</p>
+              </div>
+              <button type="button" class="btn btn-glass btn-sm" id="cache-refresh">${esc(t('common.reload'))}</button>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-tile"><strong>${sum.poolCount}</strong><span>${esc(t('admin.cache.poolCount'))}</span></div>
+              <div class="stat-tile"><strong>${sum.dailyCount}</strong><span>${esc(t('admin.cache.dailyCount'))}</span></div>
+              <div class="stat-tile"><strong>${sum.recentCount}</strong><span>${esc(t('admin.cache.recentCount'))}</span></div>
+              <div class="stat-tile"><strong>${esc(formatTtl(cacheTtl))}</strong><span>${esc(t('admin.cache.ttl'))}</span></div>
+            </div>
+          </div>
+
+          <form class="lg-panel stack-lg" id="cache-ttl-form">
+            <div>
+              <strong>${esc(t('admin.cache.ttlTitle'))}</strong>
+              <p class="section-sub mt-8">${esc(t('admin.cache.ttlDesc'))}</p>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>${esc(t('admin.cacheTtl'))}</label>
+                <div class="row">
+                  <input class="input w-short" id="c-ttl-in" name="imageCacheTtlSeconds" type="number" min="1" max="604800" value="${esc(cacheTtl)}" required>
+                  <div class="segmented" id="c-ttl-presets">
+                    <button type="button" class="seg-btn ${cacheTtl === 900 ? 'active' : ''}" data-cttl="900">15m</button>
+                    <button type="button" class="seg-btn ${cacheTtl === 3600 ? 'active' : ''}" data-cttl="3600">1h</button>
+                    <button type="button" class="seg-btn ${cacheTtl === 21600 ? 'active' : ''}" data-cttl="21600">6h</button>
+                    <button type="button" class="seg-btn ${cacheTtl === 86400 ? 'active' : ''}" data-cttl="86400">24h</button>
+                  </div>
+                </div>
+              </div>
+              <div class="field">
+                <label>${esc(t('admin.recentTtl'))}</label>
+                <div class="row">
+                  <input class="input w-short" id="r-ttl-in" name="imageRecentTtlSeconds" type="number" min="1" max="604800" value="${esc(recentTtl)}" required>
+                  <div class="segmented" id="r-ttl-presets">
+                    <button type="button" class="seg-btn ${recentTtl === 300 ? 'active' : ''}" data-rttl="300">5m</button>
+                    <button type="button" class="seg-btn ${recentTtl === 1800 ? 'active' : ''}" data-rttl="1800">30m</button>
+                    <button type="button" class="seg-btn ${recentTtl === 3600 ? 'active' : ''}" data-rttl="3600">1h</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="row-between">
+              <button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button>
+              <div class="row">
+                <button type="button" class="btn btn-glass btn-sm" data-clear-scope="pool">${esc(t('admin.cache.clearPool'))}</button>
+                <button type="button" class="btn btn-glass btn-sm" data-clear-scope="daily">${esc(t('admin.cache.clearDaily'))}</button>
+                <button type="button" class="btn btn-glass btn-sm" data-clear-scope="recent">${esc(t('admin.cache.clearRecent'))}</button>
+                <button type="button" class="btn btn-danger btn-sm" data-clear-scope="all">${esc(t('admin.cache.clearAll'))}</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="lg-panel stack-lg">
+            <div class="row-between">
+              <div class="segmented" id="cache-view-seg">
+                <button type="button" class="seg-btn ${activeTab === 'pool' ? 'active' : ''}" data-ctab="pool">${esc(t('admin.cache.tabPool'))} (${poolImages.length})</button>
+                <button type="button" class="seg-btn ${activeTab === 'daily' ? 'active' : ''}" data-ctab="daily">${esc(t('admin.cache.tabDaily'))} (${dailyImages.length})</button>
+              </div>
+            </div>
+            ${renderCacheItems()}
+          </div>
+        `;
+
+        $('#cache-refresh')?.addEventListener('click', () => loadAdminTab('cache'));
+        $('#c-ttl-presets')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-cttl]');
+          if (!btn) return;
+          const inp = $('#c-ttl-in');
+          if (inp) inp.value = btn.dataset.cttl;
+          $$('#c-ttl-presets .seg-btn').forEach((el) => el.classList.toggle('active', el === btn));
+        });
+        $('#r-ttl-presets')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-rttl]');
+          if (!btn) return;
+          const inp = $('#r-ttl-in');
+          if (inp) inp.value = btn.dataset.rttl;
+          $$('#r-ttl-presets .seg-btn').forEach((el) => el.classList.toggle('active', el === btn));
+        });
+        $('#cache-view-seg')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-ctab]');
+          if (!btn) return;
+          store.admin.cacheTab = btn.dataset.ctab;
+          loadAdminTab('cache');
+        });
+        $('#cache-ttl-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            const f = new FormData(e.target);
+            const next = {
+              ...s,
+              imageCacheTtlSeconds: Number(f.get('imageCacheTtlSeconds') || 900),
+              imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300)
+            };
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }), requireCaptcha: true });
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('cache');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        body.onclick = async (e) => {
+          const clr = e.target.closest('[data-clear-scope]');
+          if (clr) {
+            try {
+              const res = await adminApi('/api/admin/cache/clear', {
+                method: 'POST',
+                body: JSON.stringify({ scope: clr.dataset.clearScope }),
+                requireCaptcha: true
+              });
+              toast(`${t('admin.cacheCleared')}${res.cleared}`, 'ok');
+              loadAdminTab('cache');
+            } catch (err) { toast(err.message, 'err'); }
+            return;
+          }
+          const rm = e.target.closest('[data-rm-cache]');
+          if (rm) {
+            try {
+              const payload = rm.dataset.rmCache === 'daily'
+                ? { kind: 'daily', day: rm.dataset.day, orientation: rm.dataset.ori }
+                : { kind: 'pool', cacheKey: rm.dataset.ckey, url: rm.dataset.url };
+              await adminApi('/api/admin/cache/item', {
+                method: 'DELETE',
+                body: JSON.stringify(payload),
+                requireCaptcha: true
+              });
+              toast(t('admin.cache.removed'), 'ok');
+              loadAdminTab('cache');
             } catch (err) { toast(err.message, 'err'); }
           }
         };
@@ -2284,6 +2551,11 @@ Retry-After: 42
                   <input class="input" name="siteFavicon" value="${esc(s.siteFavicon ?? '')}" placeholder="https://example.com/logo.png">
                 </div>
               </div>
+              <div class="field">
+                <label>${esc(t('admin.publicBaseUrl'))}</label>
+                <input class="input" name="publicBaseUrl" type="url" value="${esc(s.publicBaseUrl ?? '')}" placeholder="https://wall.doge99.me">
+                <span class="field-hint">${esc(t('admin.publicBaseUrlHint'))}</span>
+              </div>
             </div>
 
             <div class="provider-card">
@@ -2424,6 +2696,7 @@ Retry-After: 42
               ...s,
               siteName: String(f.get('siteName') || 'OmniWall').trim(),
               siteFavicon: String(f.get('siteFavicon') || '').trim(),
+              publicBaseUrl: String(f.get('publicBaseUrl') || '').trim().replace(/\/$/, ''),
               apiRatePerMinute: Number(f.get('apiRatePerMinute') || 30),
               apiRatePerHour: Number(f.get('apiRatePerHour') || 300),
               apiRatePerDay: Number(f.get('apiRatePerDay') || 1500),

@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { configuredSources, checkAllSourcesConnectivity, checkSourceConnectivity, ALL_SOURCES } from '../services/image-service.js';
 import { hashIp } from '../db/repositories/security.js';
 import { ADMIN_CONFIG_FIELDS } from '../db/repositories/admin-config.js';
+import { resolveSiteBaseUrl } from '../notifications/dispatcher.js';
 
 const MAX_LOGO_BYTES = 512 * 1024;
 const ALLOWED_LOGO_MIMES = new Set(['image/png', 'image/jpeg', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/webp', 'image/svg+xml']);
@@ -189,8 +190,16 @@ export function registerAdminRoutes(app, { db, config }) {
 
   app.post('/api/admin/login', async (request, reply) => {
     const body = jsonBody(request);
-    const ipHash = hashIp(ip(request), config.ipHashSalt || '');
+    const clientAddr = ip(request);
+    const ipHash = hashIp(clientAddr, config.ipHashSalt || '');
+    const site = config.siteName || 'OmniWall';
+    const base = resolveSiteBaseUrl(config, request);
     if (!security.allowRate(`login:${ipHash}`, Number(config.loginRateMax || 5), Number(config.loginRateWindowSeconds || 300))) {
+      app.eventNotifier?.emit('ip_blocked', {
+        dedupeKey: `login:${ipHash}`,
+        subject: `[${site}] 管理员登录频繁失败，IP 已临时封禁`,
+        text: `[${site}] 管理员登录触发防爆破拦截\n站点网址: ${base}/\n来源 IP: ${clientAddr}\n尝试账号: ${String(body.username || '').slice(0, 60)}\n时间: ${new Date().toISOString()}`
+      }).catch(() => {});
       return reply.code(429).send({ error: 'rate_limited' });
     }
     const captchaOk = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'admin_login') : true);
@@ -204,6 +213,12 @@ export function registerAdminRoutes(app, { db, config }) {
       && passwordMatches(body.password, password);
     if (!valid) {
       security.audit('admin_login_failed', { ipHash, username: String(body.username || '').slice(0, 100) });
+      app.eventNotifier?.emit('admin_login', {
+        dedupeKey: `login_fail:${ipHash}`,
+        cooldownSeconds: 60,
+        subject: `[${site}] 管理员登录失败告警`,
+        text: `[${site}] 检测到管理员登录失败\n站点网址: ${base}/\n尝试账号: ${String(body.username || '').slice(0, 60)}\n来源 IP: ${clientAddr}\n原因: 账号或密码错误\n时间: ${new Date().toISOString()}`
+      }).catch(() => {});
       return reply.code(401).send({ error: 'invalid_credentials' });
     }
 
@@ -215,11 +230,21 @@ export function registerAdminRoutes(app, { db, config }) {
       }
       if (!verifyTotpCode(totpRow.secret, code)) {
         security.audit('admin_login_totp_failed', { ipHash, username });
+        app.eventNotifier?.emit('admin_login', {
+          dedupeKey: `login_totp_fail:${ipHash}`,
+          cooldownSeconds: 60,
+          subject: `[${site}] 管理员 2FA 验证失败告警`,
+          text: `[${site}] 管理员密码正确但 2FA 动态码验证失败\n站点网址: ${base}/\n账号: ${username}\n来源 IP: ${clientAddr}\n时间: ${new Date().toISOString()}`
+        }).catch(() => {});
         return reply.code(401).send({ error: 'invalid_totp', totpRequired: true });
       }
     }
 
     security.audit('admin_login_success', { ipHash, username });
+    app.eventNotifier?.emit('admin_login', {
+      subject: `[${site}] 管理员登录成功通知`,
+      text: `[${site}] 管理员已成功登录后台\n站点网址: ${base}/\n账号: ${username}\n来源 IP: ${clientAddr}\n设备: ${String(request.headers['user-agent'] || '').slice(0, 120)}\n时间: ${new Date().toISOString()}`
+    }).catch(() => {});
     db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(Math.floor(Date.now() / 1000));
     const sid = randomBytes(32).toString('base64url');
     const csrf = randomBytes(32).toString('base64url');
@@ -264,8 +289,8 @@ export function registerAdminRoutes(app, { db, config }) {
     };
   });
 
-  app.post('/api/admin/entrypoint/rotate', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async () => {
-    const next = app.adminEntrypoint.rotate();
+  app.post('/api/admin/entrypoint/rotate', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request) => {
+    const next = app.adminEntrypoint.rotate(request);
     return { path: `/admin/${next.path_token}`, available: true, expiresAt: next.expires_at };
   });
 
@@ -488,23 +513,77 @@ export function registerAdminRoutes(app, { db, config }) {
   });
 
   app.post('/api/admin/sources/monitor/check', { preHandler: [requireSession, requireCsrf] }, async (request) => {
+    const notifyDown = (item) => {
+      if (!item?.configured || item.reachable !== false) return;
+      const site = config.siteName || 'OmniWall';
+      const base = resolveSiteBaseUrl(config, request);
+      app.eventNotifier?.emit('source_down', {
+        dedupeKey: `source:${item.source}`,
+        subject: `[${site}] 图源无法连接：${item.source}`,
+        text: `[${site}] 连通性检测发现图片供应商无法连接\n站点网址: ${base}/\n异常图源: ${item.source}\n错误详情: ${item.error || `HTTP ${item.statusCode}`}\n检测时间: ${item.checkedAt}`
+      }).catch(() => {});
+    };
     const target = String(request.query?.source || jsonBody(request).source || '').trim().toLowerCase();
     if (target && ALL_SOURCES.includes(target)) {
       const single = await checkSourceConnectivity(config, target);
+      notifyDown(single);
       const map = new Map(monitorCache.map((item) => [item.source, item]));
       map.set(target, single);
       monitorCache = ALL_SOURCES.map((s) => map.get(s)).filter(Boolean);
       return { ok: true, result: single, sources: monitorCache };
     }
     monitorCache = await checkAllSourcesConnectivity(config);
+    for (const item of monitorCache) notifyDown(item);
     return { ok: true, sources: monitorCache };
   });
 
-  app.post('/api/admin/cache/clear', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async () => {
-    const tables = ['image_cache', 'image_cache_pool', 'recent_images', 'daily_images'];
+  app.get('/api/admin/cache', { preHandler: requireSession }, async () => {
+    const poolImages = db.prepare('SELECT cache_key, url, source, title, author, author_url, source_url, query, orientation, created_at, expires_at FROM image_cache_pool WHERE expires_at > CURRENT_TIMESTAMP ORDER BY created_at DESC LIMIT 120').all();
+    const dailyImages = db.prepare('SELECT day, orientation, url, source, title, author, author_url, source_url, created_at FROM daily_images ORDER BY day DESC, orientation ASC LIMIT 60').all();
+    const poolCount = db.prepare('SELECT COUNT(*) AS cnt FROM image_cache_pool WHERE expires_at > CURRENT_TIMESTAMP').get().cnt;
+    const dailyCount = db.prepare('SELECT COUNT(*) AS cnt FROM daily_images').get().cnt;
+    const recentCount = db.prepare('SELECT COUNT(*) AS cnt FROM recent_images WHERE expires_at > CURRENT_TIMESTAMP').get().cnt;
+    return {
+      summary: {
+        poolCount,
+        dailyCount,
+        recentCount,
+        cacheTtlSeconds: Number(config.imageCacheTtlSeconds || 900),
+        recentTtlSeconds: Number(config.imageRecentTtlSeconds || 300)
+      },
+      poolImages,
+      dailyImages
+    };
+  });
+
+  app.delete('/api/admin/cache/item', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
+    const body = jsonBody(request);
+    if (body.kind === 'daily') {
+      const r = db.prepare('DELETE FROM daily_images WHERE day = ? AND orientation = ?')
+        .run(String(body.day || ''), String(body.orientation || ''));
+      if (!r.changes) return reply.code(404).send({ error: 'cache_item_not_found' });
+      return { ok: true, deleted: r.changes };
+    }
+    if (!body.url) return reply.code(400).send({ error: 'url_required' });
+    const r = body.cacheKey
+      ? db.prepare('DELETE FROM image_cache_pool WHERE cache_key = ? AND url = ?').run(String(body.cacheKey), String(body.url))
+      : db.prepare('DELETE FROM image_cache_pool WHERE url = ?').run(String(body.url));
+    if (!r.changes) return reply.code(404).send({ error: 'cache_item_not_found' });
+    return { ok: true, deleted: r.changes };
+  });
+
+  app.post('/api/admin/cache/clear', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request) => {
+    const scope = String(jsonBody(request).scope || 'all').toLowerCase();
+    const map = {
+      pool: ['image_cache', 'image_cache_pool'],
+      daily: ['daily_images'],
+      recent: ['recent_images'],
+      all: ['image_cache', 'image_cache_pool', 'recent_images', 'daily_images']
+    };
+    const tables = map[scope] || map.all;
     let cleared = 0;
     for (const t of tables) cleared += db.prepare(`DELETE FROM ${t}`).run().changes;
-    return { ok: true, cleared };
+    return { ok: true, scope, cleared };
   });
 
   app.post('/api/admin/logo', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {

@@ -1,4 +1,5 @@
 import { fetchRandomImage } from '../services/image-service.js';
+import { resolveSiteBaseUrl } from '../notifications/dispatcher.js';
 
 const jsonRequested = (request, q) =>
   String(q.info || '').toLowerCase() === 'true' || Boolean(request.headers.accept?.includes('application/json'));
@@ -30,10 +31,19 @@ function extractParams(q, request, db) {
   };
 }
 
-async function imageResponse(request, reply, { config, db, daily = false, internal = false }) {
+async function imageResponse(request, reply, { app, config, db, daily = false, internal = false }) {
   const q = request.query || {};
+  const onSourceError = ({ source, error }) => {
+    const site = config.siteName || 'OmniWall';
+    const base = resolveSiteBaseUrl(config, request);
+    app.eventNotifier?.emit('source_down', {
+      dedupeKey: `source:${source}`,
+      subject: `[${site}] 图源连接异常：${source}`,
+      text: `[${site}] 图片供应商连接失败告警\n站点网址: ${base}/\n异常图源: ${source}\n错误信息: ${error}\n时间: ${new Date().toISOString()}`
+    }).catch(() => {});
+  };
   const result = await fetchRandomImage({
-    config: { ...config, logger: request.log },
+    config: { ...config, logger: request.log, onSourceError },
     db,
     ...extractParams(q, request, db),
     daily,
@@ -48,10 +58,10 @@ async function imageResponse(request, reply, { config, db, daily = false, intern
 }
 
 export async function registerRandomRoutes(app, { config, db }) {
-  app.get('/api/random', (request, reply) => imageResponse(request, reply, { config, db }));
-  app.get('/random', (request, reply) => imageResponse(request, reply, { config, db }));
-  app.get('/api/daily', (request, reply) => imageResponse(request, reply, { config, db, daily: true }));
-  app.get('/api/bg', (request, reply) => imageResponse(request, reply, { config, db, internal: true }));
+  app.get('/api/random', (request, reply) => imageResponse(request, reply, { app, config, db }));
+  app.get('/random', (request, reply) => imageResponse(request, reply, { app, config, db }));
+  app.get('/api/daily', (request, reply) => imageResponse(request, reply, { app, config, db, daily: true }));
+  app.get('/api/bg', (request, reply) => imageResponse(request, reply, { app, config, db, internal: true }));
 
   app.post('/api/builder/test', async (request, reply) => {
     const passed = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'builder_test') : true);

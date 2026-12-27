@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { resolveSiteBaseUrl } from '../notifications/dispatcher.js';
 
 const TYPES = new Set(['bug', 'security', 'feature', 'other']);
 const LIMITS = { type: 30, title: 200, content: 2000, contact: 200, pageUrl: 500, token: 4096, userAgent: 500 };
@@ -17,21 +18,14 @@ function generateTrackingCode() {
   return `OW-${randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-async function notifyNewFeedback(app, db, config, item) {
-  if (!app.notificationService) return;
-  const providers = new Set(Object.keys(config.notificationProviders || {}));
-  try {
-    const rows = db.prepare('SELECT provider FROM notification_configs WHERE enabled = 1').all();
-    for (const r of rows) providers.add(r.provider);
-  } catch {}
-  if (!providers.size) return;
-  const msg = {
-    subject: `[${config.siteName || 'OmniWall'}] 新反馈 #${item.id} (${item.type})`,
-    text: `[${config.siteName || 'OmniWall'}] 收到新反馈 #${item.id}\n类型: ${item.type}\n追踪码: ${item.trackingCode}\n标题: ${item.title}\n内容: ${item.content.slice(0, 300)}`
-  };
-  for (const provider of providers) {
-    app.notificationService.send(provider, msg).catch(() => {});
-  }
+function notifyNewFeedback(app, config, request, item) {
+  if (!app.eventNotifier) return;
+  const site = config.siteName || 'OmniWall';
+  const base = resolveSiteBaseUrl(config, request);
+  app.eventNotifier.emit('feedback_new', {
+    subject: `[${site}] 新反馈 #${item.id} (${item.type})`,
+    text: `[${site}] 收到新用户反馈 #${item.id}\n站点网址: ${base}/\n类型: ${item.type}\n追踪码: ${item.trackingCode}\n标题: ${item.title}\n内容: ${item.content.slice(0, 300)}`
+  }).catch(() => {});
 }
 
 export function registerFeedbackRoutes(app, { db, config = {} }) {
@@ -73,7 +67,7 @@ export function registerFeedbackRoutes(app, { db, config = {} }) {
       .run(type, title, content, contact, safePage, trackingCode, ipHash, safeUa, severity);
 
     const id = result.lastInsertRowid;
-    notifyNewFeedback(app, db, config, { id, type, title, content, trackingCode });
+    notifyNewFeedback(app, config, request, { id, type, title, content, trackingCode });
     return reply.code(201).send({ ok: true, id, trackingCode, status: 'pending' });
   });
 

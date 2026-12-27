@@ -1,5 +1,6 @@
 import { hashIp, createSecurityRepository } from './db/repositories/security.js';
 import { createHash } from 'node:crypto';
+import { resolveSiteBaseUrl } from './notifications/dispatcher.js';
 
 function clientIp(request) {
   return request.ip || 'unknown';
@@ -107,6 +108,13 @@ export function registerSecurity(app, { db, config = {} }) {
           security.db.prepare('UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE id=?').run(row.id);
           if (!security.allowRate(rateKey, rateMax, rateWindow)) {
             reply.header('Retry-After', String(rateWindow));
+            const site = config.siteName || 'OmniWall';
+            const base = resolveSiteBaseUrl(config, request);
+            app.eventNotifier?.emit('api_key_abuse', {
+              dedupeKey: `key:${row.id}`,
+              subject: `[${site}] API 密钥过量使用告警：${row.name}`,
+              text: `[${site}] 检测到 API 密钥触发限流/过量使用\n站点网址: ${base}/\n密钥名称: ${row.name}\n密钥前缀: ${row.key_prefix}…\n模式: ${row.unlimited ? 'Unlimited 滥用保护' : '普通限额'}\n上限: ${rateMax} 次 / ${rateWindow}s\n来源 IP: ${clientIp(request)}\n请求路径: ${request.url}`
+            }).catch(() => {});
             return reply.code(429).send({ error: 'rate_limited', window: 'api_key', limit: rateMax });
           }
           return;
@@ -125,6 +133,13 @@ export function registerSecurity(app, { db, config = {} }) {
       ]);
       if (!check.allowed) {
         reply.header('Retry-After', String(check.retryAfterSeconds));
+        const site = config.siteName || 'OmniWall';
+        const base = resolveSiteBaseUrl(config, request);
+        app.eventNotifier?.emit('ip_blocked', {
+          dedupeKey: `api:${check.window}:${ipHash}`,
+          subject: `[${site}] IP 触发限速拦截 (${check.window})`,
+          text: `[${site}] 检测到异常高频请求，已触发 IP 临时拦截\n站点网址: ${base}/\n来源 IP: ${clientIp(request)}\n触发窗口: ${check.window}（上限 ${check.limit} 次）\n解封等待: ${check.retryAfterSeconds} 秒\n请求路径: ${request.url}`
+        }).catch(() => {});
         return reply.code(429).send({
           error: 'rate_limited',
           window: check.window,

@@ -507,4 +507,211 @@ describe('comprehensive bugfix regressions', () => {
 
     await app.close();
   });
+
+  it('sends event notifications for admin entrypoint, login, IP block, API key abuse, source failure, and respects event toggles', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({
+      config: {
+        ...baseConfig,
+        publicBaseUrl: 'https://wall.example.test',
+        apiRatePerMinute: 1,
+        apiRatePerHour: 100,
+        apiRatePerDay: 1000,
+        pixabayApiKey: 'test-key'
+      },
+      db,
+      logger: false
+    });
+
+    const delivered = [];
+    const origSend = app.notificationService.send;
+    app.notificationService.send = async (provider, message) => {
+      delivered.push({ provider, ...message });
+      return { ok: true };
+    };
+
+    const { cookie, csrf } = await loginAdmin(app);
+
+    // Enable a notification channel in DB so eventNotifier dispatches
+    const putChan = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/webhook',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { enabled: true, config: { url: 'https://hooks.example.test/notify' } }
+    });
+    expect(putChan.statusCode).toBe(200);
+
+    // 1. Entrypoint rotation notifies latest admin URL + public site URL
+    const rot = await app.inject({
+      method: 'POST',
+      url: '/api/admin/entrypoint/rotate',
+      headers: { cookie, 'x-csrf-token': csrf }
+    });
+    expect(rot.statusCode).toBe(200);
+    const rotData = JSON.parse(rot.body);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.some((m) => m.text.includes('https://wall.example.test') && m.text.includes(rotData.path))).toBe(true);
+
+    // 2. Failed login triggers admin_login alert
+    const badLogin = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      remoteAddress: '198.51.100.77',
+      payload: { username: 'admin', password: 'wrong-password' }
+    });
+    expect(badLogin.statusCode).toBe(401);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.some((m) => m.text.includes('198.51.100.77') && m.text.includes('密码错误'))).toBe(true);
+
+    // 3. API rate limit triggers ip_blocked alert
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      hits: [{ largeImageURL: 'https://cdn.example.test/p1.jpg', tags: 'test', user: 'alice', user_id: 1, pageURL: 'https://pixabay.com/p1' }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    const r1 = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&info=true', remoteAddress: '203.0.113.55' });
+    expect(r1.statusCode).toBe(200);
+    const r2 = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&info=true', remoteAddress: '203.0.113.55' });
+    expect(r2.statusCode).toBe(429);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.some((m) => m.text.includes('203.0.113.55') && m.text.includes('临时拦截'))).toBe(true);
+
+    // 4. API key over-limit triggers api_key_abuse alert
+    const createKey = await app.inject({
+      method: 'POST',
+      url: '/api/admin/api-keys',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { name: 'quota-bot', rateLimit: 1, unlimited: false }
+    });
+    const apiKey = JSON.parse(createKey.body).key;
+    const k1 = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&info=true', headers: { 'x-api-key': apiKey }, remoteAddress: '203.0.113.56' });
+    expect(k1.statusCode).toBe(200);
+    const k2 = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&info=true', headers: { 'x-api-key': apiKey }, remoteAddress: '203.0.113.56' });
+    expect(k2.statusCode).toBe(429);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.some((m) => m.text.includes('quota-bot') && m.text.includes('过量使用'))).toBe(true);
+
+    // 5. Upstream source failure triggers source_down alert
+    fetchMock.mockImplementation(async () => new Response('upstream error', { status: 502 }));
+    const monCheck = await app.inject({
+      method: 'POST',
+      url: '/api/admin/sources/monitor/check',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { source: 'pixabay' }
+    });
+    expect(monCheck.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.some((m) => m.text.toLowerCase().includes('pixabay') && m.text.includes('502'))).toBe(true);
+
+    // 6. Disabling admin_entrypoint suppresses future rotation notifications
+    const beforeCount = delivered.length;
+    const toggleOff = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/events',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { events: { admin_entrypoint: false } }
+    });
+    expect(toggleOff.statusCode).toBe(200);
+    expect(JSON.parse(toggleOff.body).events.admin_entrypoint).toBe(false);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/entrypoint/rotate',
+      headers: { cookie, 'x-csrf-token': csrf }
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(delivered.length).toBe(beforeCount);
+
+    app.notificationService.send = origSend;
+    fetchMock.mockRestore();
+    await app.close();
+  });
+
+  it('lists cached pool & daily images, supports single-item delete, scoped clear, TTL update, and stale-if-error fallback', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({
+      config: { ...baseConfig, pixabayApiKey: 'test-key', imageCacheTtlSeconds: 1800, imageRecentTtlSeconds: 600 },
+      db,
+      logger: false
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      hits: [
+        { largeImageURL: 'https://cdn.example.test/cache1.jpg', tags: 'forest', user: 'bob', user_id: 2, pageURL: 'https://pixabay.com/1' },
+        { largeImageURL: 'https://cdn.example.test/cache2.jpg', tags: 'lake', user: 'carol', user_id: 3, pageURL: 'https://pixabay.com/2' }
+      ]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    // Populate pool cache & daily cache
+    const rPool = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&query=forest&info=true', remoteAddress: '198.51.100.10' });
+    expect(rPool.statusCode).toBe(200);
+    const rDaily = await app.inject({ method: 'GET', url: '/api/daily?source=pixabay&info=true', remoteAddress: '198.51.100.11' });
+    expect(rDaily.statusCode).toBe(200);
+
+    const { cookie, csrf } = await loginAdmin(app);
+    const cacheRes = await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } });
+    expect(cacheRes.statusCode).toBe(200);
+    const cacheData = JSON.parse(cacheRes.body);
+    expect(cacheData.summary).toMatchObject({ poolCount: 2, dailyCount: 1, cacheTtlSeconds: 1800, recentTtlSeconds: 600 });
+    expect(cacheData.poolImages).toHaveLength(2);
+    expect(cacheData.dailyImages).toHaveLength(1);
+
+    // Delete single pool image
+    const firstPool = cacheData.poolImages[0];
+    const delItem = await app.inject({
+      method: 'DELETE',
+      url: '/api/admin/cache/item',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { kind: 'pool', cacheKey: firstPool.cache_key, url: firstPool.url }
+    });
+    expect(delItem.statusCode).toBe(200);
+    const afterDel = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } })).body);
+    expect(afterDel.summary.poolCount).toBe(1);
+
+    // Update cache TTL via settings and verify reflected in summary immediately
+    const setRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { settings: { imageCacheTtlSeconds: 7200, imageRecentTtlSeconds: 900 } }
+    });
+    expect(setRes.statusCode).toBe(200);
+    const afterTtl = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } })).body);
+    expect(afterTtl.summary.cacheTtlSeconds).toBe(7200);
+    expect(afterTtl.summary.recentTtlSeconds).toBe(900);
+
+    // Expire remaining pool item and simulate upstream outage -> stale-if-error fallback serves cached image
+    db.prepare("UPDATE image_cache_pool SET expires_at = datetime('now', '-60 seconds')").run();
+    fetchMock.mockImplementation(async () => new Response('down', { status: 503 }));
+    const staleRes = await app.inject({ method: 'GET', url: '/api/random?source=pixabay&query=forest&info=true', remoteAddress: '198.51.100.12' });
+    expect(staleRes.statusCode).toBe(200);
+    expect(JSON.parse(staleRes.body).cached).toBe(true);
+
+    // Scoped clear: pool only leaves daily intact
+    const clearPool = await app.inject({
+      method: 'POST',
+      url: '/api/admin/cache/clear',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { scope: 'pool' }
+    });
+    expect(clearPool.statusCode).toBe(200);
+    const afterPoolClear = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } })).body);
+    expect(afterPoolClear.summary.poolCount).toBe(0);
+    expect(afterPoolClear.summary.dailyCount).toBe(1);
+
+    // Clear all removes remaining daily cache
+    const clearAll = await app.inject({
+      method: 'POST',
+      url: '/api/admin/cache/clear',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { scope: 'all' }
+    });
+    expect(clearAll.statusCode).toBe(200);
+    const afterAllClear = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } })).body);
+    expect(afterAllClear.summary.dailyCount).toBe(0);
+
+    fetchMock.mockRestore();
+    await app.close();
+  });
 });

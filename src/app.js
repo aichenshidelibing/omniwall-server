@@ -10,6 +10,7 @@ import { registerNotificationRoutes } from './routes/notifications.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
 import { createAdminConfigRepository } from './db/repositories/admin-config.js';
 import { registerSecurity } from './security.js';
+import { createEventNotifier, resolveSiteBaseUrl } from './notifications/dispatcher.js';
 
 function sha256(value) {
   return createHash('sha256').update(String(value)).digest('hex');
@@ -61,14 +62,16 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       }
     }
     try {
-      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay')").all() || [];
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay')").all() || [];
       const rowMap = new Map(rows.map((r) => [r.key, r.value]));
       if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
+      if (!rowMap.has('publicBaseUrl')) runtimeConfig.publicBaseUrl = config.publicBaseUrl || '';
       for (const [k, rawVal] of rowMap.entries()) {
         const val = JSON.parse(rawVal);
         if (k === 'adminPathDurationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 300 && Number(val) <= 31536000) runtimeConfig.adminPathDurationSeconds = Number(val);
         if (k === 'siteName' && typeof val === 'string' && val.trim()) runtimeConfig.siteName = val.trim();
         if (k === 'siteFavicon' && typeof val === 'string') runtimeConfig.siteFavicon = val.trim();
+        if (k === 'publicBaseUrl' && typeof val === 'string') runtimeConfig.publicBaseUrl = val.trim().replace(/\/$/, '');
         if (k === 'imageCacheTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageCacheTtlSeconds = Number(val);
         if (k === 'imageRecentTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageRecentTtlSeconds = Number(val);
         if (k === 'apiRatePerMinute' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 10000) runtimeConfig.apiRatePerMinute = Number(val);
@@ -154,13 +157,28 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
 
   // 2. Rotating admin entrypoint (never store plaintext token in DB; never leak /admin/null).
   const entrypointDuration = () => Number(runtimeConfig.adminPathDurationSeconds || 86400);
-  const ensureEntrypoint = () => {
+  const notifyEntrypoint = (token, expiresAt, reason = 'rotated', request = null) => {
+    if (!token || !app.eventNotifier) return;
+    const base = resolveSiteBaseUrl(runtimeConfig, request);
+    const adminUrl = `${base}/admin/${token}`;
+    const expStr = new Date(expiresAt * 1000).toISOString();
+    const site = runtimeConfig.siteName || 'OmniWall';
+    app.eventNotifier.emit('admin_entrypoint', {
+      subject: `[${site}] 管理员后台入口已更新`,
+      text: `[${site}] 管理员后台入口已${reason === 'startup' ? '生成' : '轮换'}\n站点网址: ${base}/\n最新后台入口: ${adminUrl}\n有效期至: ${expStr}\n（旧入口已立即失效，请妥善保管）`
+    }).catch(() => {});
+  };
+
+  let createdFreshEntrypointAtBoot = false;
+  const ensureEntrypoint = (notifyOnNew = true) => {
     const now = Math.floor(Date.now() / 1000);
     let row = db.prepare('SELECT * FROM admin_entrypoints WHERE id = 1').get();
     if (!row || row.expires_at <= now) {
       const token = !row && runtimeConfig.adminPathToken ? runtimeConfig.adminPathToken : randomBytes(48).toString('base64url');
       const expiresAt = now + entrypointDuration();
       db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(sha256(token), now, expiresAt);
+      if (notifyOnNew) notifyEntrypoint(token, expiresAt, 'auto_rotated');
+      else createdFreshEntrypointAtBoot = true;
       return { path_token: token, path_token_hash: sha256(token), created_at: now, expires_at: expiresAt };
     }
     let inMemoryToken = null;
@@ -170,27 +188,28 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     return { ...row, path_token: inMemoryToken };
   };
 
-  let entry = ensureEntrypoint();
+  let entry = ensureEntrypoint(false);
   app.decorate('adminEntrypoint', {
     get token() {
       if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
-        entry = ensureEntrypoint();
+        entry = ensureEntrypoint(true);
       }
       return entry.path_token;
     },
     get expiresAt() {
       if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
-        entry = ensureEntrypoint();
+        entry = ensureEntrypoint(true);
       }
       return entry.expires_at;
     },
-    rotate() {
+    rotate(request = null) {
       const token = randomBytes(48).toString('base64url');
       const createdAt = Math.floor(Date.now() / 1000);
       const expiresAt = createdAt + entrypointDuration();
       const hashHex = sha256(token);
       db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(hashHex, createdAt, expiresAt);
       entry = { path_token: token, path_token_hash: hashHex, created_at: createdAt, expires_at: expiresAt };
+      notifyEntrypoint(token, expiresAt, 'rotated', request);
       return entry;
     }
   });
@@ -265,7 +284,12 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   registerRandomRoutes(app, { config: runtimeConfig, db });
   registerAdminRoutes(app, { db, config: runtimeConfig });
   registerNotificationRoutes(app, { config: runtimeConfig, db });
+  app.decorate('eventNotifier', createEventNotifier({ app, db, config: runtimeConfig }));
   registerFeedbackRoutes(app, { db, config: runtimeConfig });
+
+  if (createdFreshEntrypointAtBoot && entry.path_token) {
+    notifyEntrypoint(entry.path_token, entry.expires_at, 'startup');
+  }
 
   const intervalMs = Math.max(30, Number(runtimeConfig.scheduleIntervalSeconds || 900)) * 1000;
   const maintenanceTimer = setInterval(() => runMaintenance(db, app.log), intervalMs);

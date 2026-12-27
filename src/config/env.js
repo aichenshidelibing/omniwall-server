@@ -40,6 +40,7 @@ export function loadConfig(overrides = {}) {
     turnstileSiteverifyUrl: raw.TURNSTILE_SITEVERIFY_URL || 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
     siteName: raw.SITE_NAME || 'OmniWall',
     siteFavicon: raw.SITE_FAVICON || '',
+    publicBaseUrl: raw.PUBLIC_BASE_URL || '',
     unsplashAccessKey: raw.UNSPLASH_ACCESS_KEY || '',
     pexelsApiKey: raw.PEXELS_API_KEY || '',
     pixabayApiKey: raw.PIXABAY_API_KEY || '',
