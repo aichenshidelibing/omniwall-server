@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { createDatabase } from '../src/db/database.js';
+import { migrate } from '../src/db/migrate.js';
+import { assertRequiredConfig, loadConfig } from '../src/config/env.js';
+import { generateTotpCode } from '../src/routes/admin.js';
+
+const baseConfig = {
+  siteName: 'Test Wall',
+  imageCacheTtlSeconds: 600,
+  imageRecentTtlSeconds: 300,
+  imageFetchTimeoutMs: 5000,
+  unsplashAccessKey: '',
+  pexelsApiKey: '',
+  pixabayApiKey: '',
+  bingApiKey: '',
+  ipHashSalt: 'test-salt',
+  adminUsername: 'admin',
+  adminPassword: 'super-secret-admin-password-32-chars-minimum'
+};
+
+async function loginAdmin(app, extra = {}) {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/admin/login',
+    payload: { username: baseConfig.adminUsername, password: baseConfig.adminPassword, ...extra }
+  });
+  const cookie = String(res.headers['set-cookie'] || '').split(';')[0];
+  const body = JSON.parse(res.body);
+  return { res, cookie, csrf: body.csrfToken, body };
+}
+
+describe('comprehensive bugfix regressions', () => {
+  it('saves runtime secrets without breaking GET /api/admin/settings and applies them immediately', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const prevPexels = process.env.PEXELS_API_KEY;
+    delete process.env.PEXELS_API_KEY;
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { res, cookie, csrf } = await loginAdmin(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['set-cookie']).toContain('Path=/;');
+
+    const saveRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/config',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { pexelsApiKey: 'px-live-key-123' } }
+    });
+    expect(saveRes.statusCode).toBe(200);
+
+    // Must not throw SyntaxError on encrypted admin.* entries
+    const settingsRes = await app.inject({ method: 'GET', url: '/api/admin/settings', headers: { cookie } });
+    expect(settingsRes.statusCode).toBe(200);
+    const settingsData = JSON.parse(settingsRes.body);
+    expect(settingsData.settings['admin.pexelsApiKey']).toBeUndefined();
+    expect(settingsData.config.pexelsApiKey).toMatchObject({ source: 'database', configured: true });
+
+    // Runtime sources health reflects new Pexels key immediately without restart
+    const healthRes = await app.inject({ method: 'GET', url: '/api/admin/sources/health', headers: { cookie } });
+    expect(JSON.parse(healthRes.body).sources.map((s) => s.source)).toContain('pexels');
+
+    await app.close();
+    if (prevPexels !== undefined) process.env.PEXELS_API_KEY = prevPexels;
+  });
+
+  it('populates full image cache pool, avoids immediate repeats, fixes Pixabay HD+author, and loads presets', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    db.prepare('INSERT INTO presets(name,config) VALUES(?,?)').run('ocean-pack', JSON.stringify({ query: 'ocean', source: 'pixabay', orientation: 'landscape' }));
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      hits: [
+        { largeImageURL: 'https://cdn.test/hd-1.jpg', webformatURL: 'https://cdn.test/small-1.jpg', tags: 'ocean one', user: 'Alice', user_id: 101, pageURL: 'https://pixabay.com/1' },
+        { largeImageURL: 'https://cdn.test/hd-2.jpg', webformatURL: 'https://cdn.test/small-2.jpg', tags: 'ocean two', user: 'Bob', user_id: 202, pageURL: 'https://pixabay.com/2' }
+      ]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    const app = buildApp({ config: { ...baseConfig, pixabayApiKey: 'pb-key' }, db, logger: false });
+
+    const r1 = await app.inject({ method: 'GET', url: '/api/random?preset=ocean-pack&info=true' });
+    expect(r1.statusCode).toBe(200);
+    const d1 = JSON.parse(r1.body);
+    expect(d1.cached).toBe(false);
+    expect(['https://cdn.test/hd-1.jpg', 'https://cdn.test/hd-2.jpg']).toContain(d1.url);
+    expect(['Alice', 'Bob']).toContain(d1.author);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('q=ocean');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('orientation=horizontal');
+
+    // Second call hits pool cache and returns the OTHER unseen image (not the same one!)
+    const r2 = await app.inject({ method: 'GET', url: '/api/random?preset=ocean-pack&info=true' });
+    expect(r2.statusCode).toBe(200);
+    const d2 = JSON.parse(r2.body);
+    expect(d2.cached).toBe(true);
+    expect(d2.url).not.toBe(d1.url);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Kebab-case no-store=true bypasses cache
+    const r3 = await app.inject({ method: 'GET', url: '/api/random?preset=ocean-pack&no-store=true&info=true' });
+    expect(r3.statusCode).toBe(200);
+    expect(JSON.parse(r3.body).cached).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await app.close();
+    fetchMock.mockRestore();
+  });
+
+  it('enforces Base32 TOTP 2FA on login, requires CSRF on verify, and supports disabling', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie, csrf } = await loginAdmin(app);
+
+    const setupRes = await app.inject({ method: 'POST', url: '/api/admin/totp/setup', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(setupRes.statusCode).toBe(200);
+    const { secret, otpauth } = JSON.parse(setupRes.body);
+    expect(secret).toMatch(/^[A-Z2-7]+$/);
+    expect(otpauth).toContain(`secret=${secret}`);
+
+    // Missing CSRF must be rejected with 403
+    const noCsrf = await app.inject({ method: 'POST', url: '/api/admin/totp/verify', headers: { cookie }, payload: { code: generateTotpCode(secret) } });
+    expect(noCsrf.statusCode).toBe(403);
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/totp/verify',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { code: generateTotpCode(secret) }
+    });
+    expect(verifyRes.statusCode).toBe(200);
+
+    // Subsequent login without TOTP code must fail with totp_required
+    const blocked = await loginAdmin(app);
+    expect(blocked.res.statusCode).toBe(401);
+    expect(blocked.body).toMatchObject({ error: 'totp_required', totpRequired: true });
+
+    // Login with valid TOTP code succeeds
+    const allowed = await loginAdmin(app, { totpCode: generateTotpCode(secret) });
+    expect(allowed.res.statusCode).toBe(200);
+
+    // Disabling TOTP works
+    const disableRes = await app.inject({ method: 'DELETE', url: '/api/admin/totp', headers: { cookie: allowed.cookie, 'x-csrf-token': allowed.csrf } });
+    expect(disableRes.statusCode).toBe(200);
+
+    const afterDisable = await loginAdmin(app);
+    expect(afterDisable.res.statusCode).toBe(200);
+
+    await app.close();
+  });
+
+  it('encrypts DB notification configs, masks secrets, and resolves them dynamically without restart', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie, csrf } = await loginAdmin(app);
+
+    const putRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/webhook',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { url: 'https://hooks.example.test/notify?token=secret123' }, enabled: true }
+    });
+    expect(putRes.statusCode).toBe(200);
+
+    // Stored encrypted in DB
+    const rawRow = db.prepare('SELECT config FROM notification_configs WHERE provider=?').get('webhook');
+    expect(rawRow.config.startsWith('enc:v1:')).toBe(true);
+
+    // Returned masked by GET
+    const listRes = await app.inject({ method: 'GET', url: '/api/admin/notifications', headers: { cookie } });
+    const list = JSON.parse(listRes.body).notifications;
+    expect(list[0].config.url).toContain('[REDACTED]');
+
+    // Test send resolves DB config immediately
+    const testRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/notifications/webhook/test',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { message: { text: 'hello' } }
+    });
+    expect(testRes.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith('https://hooks.example.test/notify?token=secret123', expect.any(Object));
+
+    await app.close();
+    fetchMock.mockRestore();
+  });
+
+  it('never returns /admin/null after restart when entrypoint exists in DB', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?)')
+      .run('a'.repeat(64), future - 100, future);
+
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie } = await loginAdmin(app);
+    const epRes = await app.inject({ method: 'GET', url: '/api/admin/entrypoint', headers: { cookie } });
+    expect(epRes.statusCode).toBe(200);
+    expect(JSON.parse(epRes.body)).toMatchObject({ path: null, available: false });
+    await app.close();
+  });
+
+  it('fails fast on missing required startup config', () => {
+    expect(() => assertRequiredConfig(loadConfig({ ADMIN_PASSWORD: '' }))).toThrow('ADMIN_PASSWORD');
+    expect(() => assertRequiredConfig(loadConfig({ ADMIN_PASSWORD: 'x'.repeat(32), HTTPS: 'true', TLS_KEY_FILE: '', TLS_CERT_FILE: '' }))).toThrow('TLS_KEY_FILE');
+  });
+});

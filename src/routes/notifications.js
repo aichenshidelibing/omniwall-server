@@ -1,5 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createNotificationService } from '../notifications/service.js';
+import { encryptConfig, decryptConfig } from '../db/repositories/admin-config.js';
+
+const ALLOWED_PROVIDERS = new Set(['telegram', 'lark', 'dingtalk', 'webhook', 'resend', 'sendgrid']);
+const SECRET_FIELDS = new Set(['token', 'apiKey', 'secret', 'password', 'authorization']);
 
 function bearerMatches(header, token) {
   if (!token || typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
@@ -8,16 +12,114 @@ function bearerMatches(header, token) {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
+function decodeStoredConfig(raw, encryptionRoot) {
+  if (!raw) return {};
+  const decrypted = decryptConfig(raw, encryptionRoot);
+  if (!decrypted) return {};
+  try {
+    const parsed = JSON.parse(decrypted);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function maskSecrets(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  return Object.fromEntries(Object.entries(obj).map(([k, v]) => {
+    if (SECRET_FIELDS.has(k) && v) return [k, '[REDACTED]'];
+    if (k === 'url' && typeof v === 'string') {
+      try {
+        const u = new URL(v);
+        if (u.search) return [k, `${u.origin}${u.pathname}?[REDACTED]`];
+      } catch {}
+    }
+    return [k, v];
+  }));
+}
+
 export function registerNotificationRoutes(app, { config = {}, db } = {}) {
-  const service = createNotificationService({ providers: config.notificationProviders || {}, logger: app.log });
+  const resolveProvider = (provider) => {
+    const name = String(provider || '').toLowerCase();
+    const envCfg = config.notificationProviders?.[name];
+    if (envCfg) return envCfg;
+    if (!db) return undefined;
+    try {
+      const row = db.prepare('SELECT config, enabled FROM notification_configs WHERE provider = ?').get(name);
+      if (row && row.enabled) {
+        return decodeStoredConfig(row.config, config.adminPassword);
+      }
+    } catch {}
+    return undefined;
+  };
+
+  const service = createNotificationService({
+    providers: config.notificationProviders || {},
+    resolveProvider,
+    logger: app.log
+  });
   app.decorate('notificationService', service);
-  app.get('/api/admin/notifications', { preHandler: app.adminRequireSession }, async () => ({ notifications: db.prepare('SELECT provider,config,enabled,updated_at FROM notification_configs ORDER BY provider').all().map(r=>({...r,config: JSON.parse(r.config)})) }));
-  app.put('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async request => { const b=request.body||{}; db.prepare('INSERT INTO notification_configs(provider,config,enabled) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP').run(request.params.provider,JSON.stringify(b.config||{}),b.enabled===false?0:1); return {ok:true}; });
-  app.post('/api/admin/notifications/:provider/test', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => { try { return {ok:true,result:await service.send(request.params.provider,request.body?.message||{text:'OmniWall notification test'})}; } catch(error) { return reply.code(error.status||502).send({error:error.code,message:error.message}); } });
-  app.post('/notifications/:provider', { preHandler: async (request, reply) => {
-    if (!bearerMatches(request.headers.authorization, config.notificationToken)) return reply.code(401).send({ error: 'authentication_required' });
-  } }, async (request, reply) => {
-    try { return await service.send(request.params.provider, request.body || {}); }
-    catch (error) { return reply.code(error.status || (error.code === 'CONFIG' ? 400 : 502)).send({ error: error.code, message: error.message, retryAfterMs: error.retryAfterMs }); }
+
+  app.get('/api/admin/notifications', { preHandler: app.adminRequireSession }, async () => {
+    const rows = db.prepare('SELECT provider,config,enabled,updated_at FROM notification_configs ORDER BY provider').all();
+    const dbMap = new Map(rows.map((r) => [
+      r.provider,
+      {
+        provider: r.provider,
+        config: maskSecrets(decodeStoredConfig(r.config, config.adminPassword)),
+        enabled: Boolean(r.enabled),
+        source: 'database',
+        updated_at: r.updated_at
+      }
+    ]));
+    for (const [provider, cfg] of Object.entries(config.notificationProviders || {})) {
+      if (!dbMap.has(provider)) {
+        dbMap.set(provider, {
+          provider,
+          config: maskSecrets(cfg),
+          enabled: true,
+          source: 'environment',
+          updated_at: null
+        });
+      }
+    }
+    return { notifications: Array.from(dbMap.values()) };
+  });
+
+  app.put('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => {
+    const provider = String(request.params.provider || '').toLowerCase();
+    if (!ALLOWED_PROVIDERS.has(provider)) {
+      return reply.code(400).send({ error: 'unsupported_provider' });
+    }
+    const b = request.body && typeof request.body === 'object' ? request.body : {};
+    const cfg = b.config && typeof b.config === 'object' && !Array.isArray(b.config) ? b.config : null;
+    if (!cfg) return reply.code(400).send({ error: 'config_object_required' });
+    const encrypted = encryptConfig(JSON.stringify(cfg), config.adminPassword);
+    db.prepare('INSERT INTO notification_configs(provider,config,enabled) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP')
+      .run(provider, encrypted, b.enabled === false ? 0 : 1);
+    return { ok: true };
+  });
+
+  app.post('/api/admin/notifications/:provider/test', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => {
+    try {
+      const provider = String(request.params.provider || '').toLowerCase();
+      return { ok: true, result: await service.send(provider, request.body?.message || { text: 'OmniWall notification test' }) };
+    } catch (error) {
+      return reply.code(error.status || (error.code === 'CONFIG' ? 400 : 502)).send({ error: error.code || 'NOTIFICATION_FAILED', message: error.message });
+    }
+  });
+
+  app.post('/notifications/:provider', {
+    preHandler: async (request, reply) => {
+      if (!bearerMatches(request.headers.authorization, config.notificationToken)) {
+        return reply.code(401).send({ error: 'authentication_required' });
+      }
+    }
+  }, async (request, reply) => {
+    try {
+      return await service.send(String(request.params.provider || '').toLowerCase(), request.body || {});
+    } catch (error) {
+      return reply.code(error.status || (error.code === 'CONFIG' ? 400 : 502)).send({ error: error.code, message: error.message, retryAfterMs: error.retryAfterMs });
+    }
   });
 }

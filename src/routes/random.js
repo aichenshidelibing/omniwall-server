@@ -1,14 +1,49 @@
 import { fetchRandomImage } from '../services/image-service.js';
 
-const jsonRequested = (request, q) => String(q.info || '').toLowerCase() === 'true' || request.headers.accept?.includes('application/json');
-const params = (q, request) => ({ query: String(q.query || 'wallpaper'), source: String(q.source || 'random'), orientation: String(q.orientation || ''), preset: String(q.preset || ''), reload: String(q.reload || '').toLowerCase() === 'true' || String(request.headers['cache-control'] || '').toLowerCase().includes('no-cache'), noStore: String(q.noStore || '').toLowerCase() === 'true' || String(request.headers['cache-control'] || '').toLowerCase().includes('no-store') });
+const jsonRequested = (request, q) =>
+  String(q.info || '').toLowerCase() === 'true' || Boolean(request.headers.accept?.includes('application/json'));
+
+function loadPreset(db, name) {
+  if (!db || !name) return {};
+  try {
+    const row = db.prepare('SELECT config FROM presets WHERE name = ?').get(String(name));
+    if (!row) return {};
+    const parsed = JSON.parse(row.config);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function extractParams(q, request, db) {
+  const presetName = String(q.preset || '').trim();
+  const presetCfg = loadPreset(db, presetName);
+  const cc = String(request.headers['cache-control'] || '').toLowerCase();
+  const noStoreParam = String(q.noStore ?? q['no-store'] ?? '').toLowerCase() === 'true';
+  return {
+    query: String(q.query || presetCfg.query || 'wallpaper').trim(),
+    source: String(q.source || presetCfg.source || 'random').trim().toLowerCase(),
+    orientation: String(q.orientation || presetCfg.orientation || '').trim().toLowerCase(),
+    preset: presetName,
+    reload: String(q.reload || '').toLowerCase() === 'true' || cc.includes('no-cache'),
+    noStore: noStoreParam || cc.includes('no-store')
+  };
+}
 
 async function imageResponse(request, reply, { config, db, daily = false, internal = false }) {
   const q = request.query || {};
-  const result = await fetchRandomImage({ config: { ...config, logger: request.log }, db, ...params(q, request), daily, internal });
+  const result = await fetchRandomImage({
+    config: { ...config, logger: request.log },
+    db,
+    ...extractParams(q, request, db),
+    daily,
+    internal
+  });
   reply.header('Cache-Control', daily ? 'public, max-age=3600' : 'no-store');
   if (!result.ok) return reply.code(result.status || 503).send({ ok: false, error: result.error });
-  if (jsonRequested(request, q)) return { ...result.image, ok: true, ...(result.cached !== undefined ? { cached: result.cached } : {}) };
+  if (jsonRequested(request, q)) {
+    return { ...result.image, ok: true, ...(result.cached !== undefined ? { cached: result.cached } : {}) };
+  }
   return reply.redirect(result.image.url);
 }
 

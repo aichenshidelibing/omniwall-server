@@ -10,7 +10,7 @@
     featured: { category: 'nature', items: [] },
     daily: { orientation: '', current: null },
     builder: { endpoint: '/api/random', query: 'nature', source: 'random', orientation: '', info: true, reload: false, noStore: false, apiKey: '', snippetTab: 'curl', lastJson: '', lastImage: '' },
-    admin: { authenticated: false, username: '', csrf: '', tab: 'overview', createdKey: '' }
+    admin: { authenticated: false, username: '', csrf: '', tab: 'overview', createdKey: '', totpEnabled: false, needTotp: false }
   };
 
   function t(key) {
@@ -804,6 +804,10 @@ GET ${esc(base)}/healthz</div>
               <label for="ad-pass">${esc(t('admin.password'))}</label>
               <input class="input" id="ad-pass" name="password" type="password" autocomplete="current-password" required>
             </div>
+            <div class="field ${store.admin.needTotp ? '' : 'hidden'}" id="ad-totp-wrap">
+              <label for="ad-totp">${esc(t('admin.totpCode'))}</label>
+              <input class="input" id="ad-totp" name="totpCode" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+            </div>
             <button type="submit" class="btn btn-primary">${esc(t('admin.signIn'))}</button>
           </form>
         </div>
@@ -813,10 +817,28 @@ GET ${esc(base)}/healthz</div>
         e.preventDefault();
         try {
           const payload = Object.fromEntries(new FormData(e.target));
-          const data = await adminApi('/api/admin/login', { method: 'POST', body: JSON.stringify(payload) });
+          const { ok, data } = await fetchJson('/api/admin/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (!ok) {
+            if (data.totpRequired) {
+              store.admin.needTotp = true;
+              $('#ad-totp-wrap')?.classList.remove('hidden');
+              $('#ad-totp')?.focus();
+              toast(data.error === 'totp_required' ? t('admin.totpRequired') : (data.error || 'Invalid TOTP'), 'err');
+              return;
+            }
+            toast(data.message || data.error || 'Login failed', 'err');
+            return;
+          }
           store.admin.authenticated = true;
+          store.admin.needTotp = false;
           store.admin.username = data.username || payload.username;
           store.admin.csrf = data.csrfToken || '';
+          const sess = await fetchJson('/api/admin/session');
+          if (sess.ok) store.admin.totpEnabled = Boolean(sess.data.totpEnabled);
           toast(t('admin.signedIn'), 'ok');
           renderAdmin();
         } catch (err) {
@@ -870,6 +892,8 @@ GET ${esc(base)}/healthz</div>
   async function loadAdminTab(tab) {
     const body = $('#ad-body');
     if (!body) return;
+    body.onclick = null;
+    body.onchange = null;
     body.innerHTML = `<div class="muted">${esc(t('common.loading'))}</div>`;
     try {
       if (tab === 'overview') {
@@ -880,7 +904,7 @@ GET ${esc(base)}/healthz</div>
           adminApi('/api/admin/feedback'),
           adminApi('/api/admin/entrypoint')
         ]);
-        const fullEp = `${location.origin}${ep.path}`;
+        const fullEp = ep.available && ep.path ? `${location.origin}${ep.path}` : '';
         body.innerHTML = `
           <div class="stat-grid">
             <div class="stat-card"><strong>${h.sources.length}</strong><span>${esc(t('admin.stat.sources'))}</span></div>
@@ -890,26 +914,33 @@ GET ${esc(base)}/healthz</div>
           </div>
           <div class="stack">
             <strong>${esc(t('admin.entrypoint'))}</strong>
-            <div class="code-box" id="ep-box">${esc(fullEp)}</div>
+            <div class="code-box" id="ep-box">${esc(fullEp || t('admin.entrypointHidden'))}</div>
             <div class="row-actions">
-              <button type="button" class="btn btn-glass btn-sm" id="ep-copy">${esc(t('common.copy'))}</button>
+              <button type="button" class="btn btn-glass btn-sm" id="ep-copy" ${fullEp ? '' : 'disabled'}>${esc(t('common.copy'))}</button>
               <button type="button" class="btn btn-primary btn-sm" id="ep-rotate">${esc(t('admin.rotateEntry'))}</button>
               <button type="button" class="btn btn-danger btn-sm" id="ov-clear">${esc(t('admin.clearCache'))}</button>
             </div>
           </div>
         `;
-        $('#ep-copy')?.addEventListener('click', () => copyText($('#ep-box')?.textContent || fullEp));
+        let currentEpUrl = fullEp;
+        $('#ep-copy')?.addEventListener('click', () => currentEpUrl && copyText(currentEpUrl));
         $('#ep-rotate')?.addEventListener('click', async () => {
-          const next = await adminApi('/api/admin/entrypoint/rotate', { method: 'POST' });
-          const nextUrl = `${location.origin}${next.path}`;
-          const box = $('#ep-box');
-          if (box) box.textContent = nextUrl;
-          history.replaceState({}, '', next.path);
-          toast(t('admin.rotated'), 'ok');
+          try {
+            const next = await adminApi('/api/admin/entrypoint/rotate', { method: 'POST' });
+            currentEpUrl = `${location.origin}${next.path}`;
+            const box = $('#ep-box');
+            if (box) box.textContent = currentEpUrl;
+            const copyBtn = $('#ep-copy');
+            if (copyBtn) copyBtn.disabled = false;
+            history.replaceState({}, '', next.path);
+            toast(t('admin.rotated'), 'ok');
+          } catch (err) { toast(err.message, 'err'); }
         });
         $('#ov-clear')?.addEventListener('click', async () => {
-          const res = await adminApi('/api/admin/cache/clear', { method: 'POST' });
-          toast(`${t('admin.cacheCleared')}${res.cleared}`, 'ok');
+          try {
+            const res = await adminApi('/api/admin/cache/clear', { method: 'POST' });
+            toast(`${t('admin.cacheCleared')}${res.cleared}`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
         });
         return;
       }
@@ -946,22 +977,27 @@ GET ${esc(base)}/healthz</div>
         `;
         $('#ad-cfg-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const config = {};
-          for (const [k, v] of new FormData(e.target).entries()) {
-            if (k.startsWith('cfg-') && String(v).trim()) config[k.slice(4)] = String(v).trim();
-          }
-          await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config }) });
-          toast(t('admin.saved'), 'ok');
-          loadAdminTab('settings');
+          try {
+            const config = {};
+            for (const [k, v] of new FormData(e.target).entries()) {
+              if (k.startsWith('cfg-') && String(v).trim()) config[k.slice(4)] = String(v).trim();
+            }
+            await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config }) });
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('settings');
+          } catch (err) { toast(err.message, 'err'); }
         });
         $('#ad-set-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const f = new FormData(e.target);
-          const settings = JSON.parse(String(f.get('json') || '{}'));
-          settings.adminPathDurationSeconds = Number(f.get('adminPathDurationSeconds'));
-          await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings }) });
-          toast(t('admin.saved'), 'ok');
-          loadAdminTab('settings');
+          try {
+            const f = new FormData(e.target);
+            let settings;
+            try { settings = JSON.parse(String(f.get('json') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
+            settings.adminPathDurationSeconds = Number(f.get('adminPathDurationSeconds'));
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings }) });
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('settings');
+          } catch (err) { toast(err.message, 'err'); }
         });
         return;
       }
@@ -1002,35 +1038,39 @@ GET ${esc(base)}/healthz</div>
         $('#copy-new-key')?.addEventListener('click', () => copyText(store.admin.createdKey));
         $('#ad-key-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const f = new FormData(e.target);
-          const rl = String(f.get('rateLimit') || '').trim();
-          const res = await adminApi('/api/admin/api-keys', {
-            method: 'POST',
-            body: JSON.stringify({
-              name: String(f.get('name')).trim(),
-              unlimited: Boolean(f.get('unlimited')),
-              rateLimit: rl ? Number(rl) : null
-            })
-          });
-          store.admin.createdKey = res.key || '';
-          toast(t('admin.saved'), 'ok');
-          loadAdminTab('keys');
-        });
-        body.addEventListener('click', async (e) => {
-          const tog = e.target.closest('[data-toggle-key]');
-          if (tog) {
-            await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ enabled: tog.dataset.next === '1' })
+          try {
+            const f = new FormData(e.target);
+            const rl = String(f.get('rateLimit') || '').trim();
+            const res = await adminApi('/api/admin/api-keys', {
+              method: 'POST',
+              body: JSON.stringify({
+                name: String(f.get('name')).trim(),
+                unlimited: Boolean(f.get('unlimited')),
+                rateLimit: rl ? Number(rl) : null
+              })
             });
+            store.admin.createdKey = res.key || '';
+            toast(t('admin.saved'), 'ok');
             loadAdminTab('keys');
-          }
-          const del = e.target.closest('[data-del-key]');
-          if (del) {
-            await adminApi(`/api/admin/api-keys/${del.dataset.delKey}`, { method: 'DELETE' });
-            loadAdminTab('keys');
-          }
+          } catch (err) { toast(err.message, 'err'); }
         });
+        body.onclick = async (e) => {
+          try {
+            const tog = e.target.closest('[data-toggle-key]');
+            if (tog) {
+              await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ enabled: tog.dataset.next === '1' })
+              });
+              loadAdminTab('keys');
+            }
+            const del = e.target.closest('[data-del-key]');
+            if (del) {
+              await adminApi(`/api/admin/api-keys/${del.dataset.delKey}`, { method: 'DELETE' });
+              loadAdminTab('keys');
+            }
+          } catch (err) { toast(err.message, 'err'); }
+        };
         return;
       }
 
@@ -1049,7 +1089,7 @@ GET ${esc(base)}/healthz</div>
             `).join('')}
           </div>
         `;
-        body.addEventListener('click', async (e) => {
+        body.onclick = async (e) => {
           const btn = e.target.closest('[data-test-src]');
           if (!btn) return;
           btn.disabled = true;
@@ -1059,7 +1099,7 @@ GET ${esc(base)}/healthz</div>
           } finally {
             btn.disabled = false;
           }
-        });
+        };
         return;
       }
 
@@ -1082,21 +1122,26 @@ GET ${esc(base)}/healthz</div>
         `;
         $('#ad-preset-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const f = new FormData(e.target);
-          await adminApi('/api/admin/presets', {
-            method: 'POST',
-            body: JSON.stringify({ name: String(f.get('name')).trim(), config: JSON.parse(String(f.get('config') || '{}')) })
-          });
-          toast(t('admin.saved'), 'ok');
-          loadAdminTab('presets');
+          try {
+            const f = new FormData(e.target);
+            let cfg;
+            try { cfg = JSON.parse(String(f.get('config') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
+            await adminApi('/api/admin/presets', {
+              method: 'POST',
+              body: JSON.stringify({ name: String(f.get('name')).trim(), config: cfg })
+            });
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('presets');
+          } catch (err) { toast(err.message, 'err'); }
         });
-        body.addEventListener('click', async (e) => {
+        body.onclick = async (e) => {
           const del = e.target.closest('[data-del-preset]');
-          if (del) {
+          if (!del) return;
+          try {
             await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE' });
             loadAdminTab('presets');
-          }
-        });
+          } catch (err) { toast(err.message, 'err'); }
+        };
         return;
       }
 
@@ -1118,15 +1163,17 @@ GET ${esc(base)}/healthz</div>
             `).join('') || `<p class="muted">${esc(t('admin.noFeedback'))}</p>`}
           </div>
         `;
-        body.addEventListener('change', async (e) => {
+        body.onchange = async (e) => {
           const sel = e.target.closest('[data-fb-id]');
           if (!sel) return;
-          await adminApi(`/api/admin/feedback/${sel.dataset.fbId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ status: sel.value })
-          });
-          toast(t('admin.feedbackUpdated'), 'ok');
-        });
+          try {
+            await adminApi(`/api/admin/feedback/${sel.dataset.fbId}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ status: sel.value })
+            });
+            toast(t('admin.feedbackUpdated'), 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
         return;
       }
 
@@ -1156,7 +1203,11 @@ GET ${esc(base)}/healthz</div>
           <div class="item-list mt-12">
             ${d.notifications.map((n) => `
               <div class="item-row">
-                <div class="item-row-main"><strong>${esc(n.provider)}</strong> <span class="tag">${n.enabled ? 'enabled' : 'disabled'}</span></div>
+                <div class="item-row-main">
+                  <strong>${esc(n.provider)}</strong>
+                  <span class="tag ${n.enabled ? 'tag-ok' : 'tag-warn'}">${n.enabled ? 'enabled' : 'disabled'}</span>
+                  ${n.source ? `<span class="tag">${esc(n.source)}</span>` : ''}
+                </div>
                 <button type="button" class="btn btn-glass btn-sm" data-test-notify="${esc(n.provider)}">${esc(t('admin.sendTest'))}</button>
               </div>
             `).join('') || `<p class="muted">${esc(t('admin.noNotifications'))}</p>`}
@@ -1164,32 +1215,44 @@ GET ${esc(base)}/healthz</div>
         `;
         $('#ad-notify-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const f = new FormData(e.target);
-          await adminApi(`/api/admin/notifications/${encodeURIComponent(String(f.get('provider')))}`, {
-            method: 'PUT',
-            body: JSON.stringify({ config: JSON.parse(String(f.get('config') || '{}')), enabled: true })
-          });
-          toast(t('admin.saved'), 'ok');
-          loadAdminTab('notifications');
+          try {
+            const f = new FormData(e.target);
+            let cfg;
+            try { cfg = JSON.parse(String(f.get('config') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
+            await adminApi(`/api/admin/notifications/${encodeURIComponent(String(f.get('provider')))}`, {
+              method: 'PUT',
+              body: JSON.stringify({ config: cfg, enabled: true })
+            });
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('notifications');
+          } catch (err) { toast(err.message, 'err'); }
         });
-        body.addEventListener('click', async (e) => {
+        body.onclick = async (e) => {
           const btn = e.target.closest('[data-test-notify]');
           if (!btn) return;
-          await adminApi(`/api/admin/notifications/${encodeURIComponent(btn.dataset.testNotify)}/test`, {
-            method: 'POST',
-            body: JSON.stringify({ message: { text: 'OmniWall test notification' } })
-          });
-          toast(t('admin.testSent'), 'ok');
-        });
+          try {
+            await adminApi(`/api/admin/notifications/${encodeURIComponent(btn.dataset.testNotify)}/test`, {
+              method: 'POST',
+              body: JSON.stringify({ message: { text: 'OmniWall test notification' } })
+            });
+            toast(t('admin.testSent'), 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
         return;
       }
 
       if (tab === 'security') {
+        const sess = await adminApi('/api/admin/session');
+        store.admin.totpEnabled = Boolean(sess.totpEnabled);
         body.innerHTML = `
-          <h3>${esc(t('admin.totpTitle'))}</h3>
+          <div class="row-actions">
+            <h3>${esc(t('admin.totpTitle'))}</h3>
+            <span class="tag ${store.admin.totpEnabled ? 'tag-ok' : 'tag-warn'}">${esc(store.admin.totpEnabled ? t('admin.enabled') : t('admin.disabled'))}</span>
+          </div>
           <p class="soft">${esc(t('admin.totpDesc'))}</p>
           <div class="row-actions">
             <button type="button" class="btn btn-primary btn-sm" id="totp-gen">${esc(t('admin.totpGen'))}</button>
+            ${store.admin.totpEnabled ? `<button type="button" class="btn btn-danger btn-sm" id="totp-disable">${esc(t('admin.totpDisable'))}</button>` : ''}
           </div>
           <div class="code-box hidden" id="totp-out"></div>
           <form class="filter-bar glass-card mt-12" id="totp-verify-form">
@@ -1201,18 +1264,32 @@ GET ${esc(base)}/healthz</div>
           </form>
         `;
         $('#totp-gen')?.addEventListener('click', async () => {
-          const d = await adminApi('/api/admin/totp/setup', { method: 'POST' });
-          const out = $('#totp-out');
-          if (out) {
-            out.classList.remove('hidden');
-            out.textContent = `Secret: ${d.secret}\nURI: ${d.otpauth}`;
-          }
+          try {
+            const d = await adminApi('/api/admin/totp/setup', { method: 'POST' });
+            const out = $('#totp-out');
+            if (out) {
+              out.classList.remove('hidden');
+              out.textContent = `Secret (Base32): ${d.secret}\nURI: ${d.otpauth}`;
+            }
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        $('#totp-disable')?.addEventListener('click', async () => {
+          try {
+            await adminApi('/api/admin/totp', { method: 'DELETE' });
+            store.admin.totpEnabled = false;
+            toast(t('admin.totpDisabled'), 'ok');
+            loadAdminTab('security');
+          } catch (err) { toast(err.message, 'err'); }
         });
         $('#totp-verify-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const code = String(new FormData(e.target).get('code') || '').trim();
-          await adminApi('/api/admin/totp/verify', { method: 'POST', body: JSON.stringify({ code }) });
-          toast(t('admin.totpEnabled'), 'ok');
+          try {
+            const code = String(new FormData(e.target).get('code') || '').trim();
+            await adminApi('/api/admin/totp/verify', { method: 'POST', body: JSON.stringify({ code }) });
+            store.admin.totpEnabled = true;
+            toast(t('admin.totpEnabled'), 'ok');
+            loadAdminTab('security');
+          } catch (err) { toast(err.message, 'err'); }
         });
       }
     } catch (err) {
@@ -1267,6 +1344,7 @@ GET ${esc(base)}/healthz</div>
         store.admin.authenticated = true;
         store.admin.username = data.username || 'admin';
         store.admin.csrf = data.csrfToken || '';
+        store.admin.totpEnabled = Boolean(data.totpEnabled);
       }
       render();
     });

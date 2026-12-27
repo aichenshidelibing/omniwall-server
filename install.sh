@@ -278,14 +278,18 @@ EOF
 }
 
 wait_docker_healthy() {
-  local port="$1" status="" i
+  local port="$1" status="" i scheme="http" curl_extra=""
+  if [[ "$(read_env HTTPS)" == "true" ]]; then
+    scheme="https"
+    curl_extra="-k"
+  fi
   say "等待容器健康检查通过..."
   for i in $(seq 1 60); do
     status="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || true)"
     if [[ "$status" == "healthy" ]]; then
       ok "容器已启动并处于 healthy 状态"
-      if command -v curl >/dev/null 2>&1 && curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
-        ok "健康检查接口 http://127.0.0.1:${port}/healthz 响应正常"
+      if command -v curl >/dev/null 2>&1 && curl ${curl_extra} -fsS "${scheme}://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+        ok "健康检查接口 ${scheme}://127.0.0.1:${port}/healthz 响应正常"
       fi
       return 0
     fi
@@ -393,7 +397,11 @@ do_docker_install() {
   ADMIN_USERNAME="$(prompt_val "管理员用户名" "$cur_user")"
   ADMIN_PASSWORD="$(ask_password "$cur_pass")"
   ADMIN_PATH_TOKEN="${cur_tok:-$(gen_random 48)}"
-  ADMIN_PATH_DURATION_SECONDS="$(prompt_val "后台入口轮换有效期（秒，300-31536000）" "$cur_dur")"
+  while true; do
+    ADMIN_PATH_DURATION_SECONDS="$(prompt_val "后台入口轮换有效期（秒，300-31536000）" "$cur_dur")"
+    [[ "$ADMIN_PATH_DURATION_SECONDS" =~ ^[0-9]+$ && "$ADMIN_PATH_DURATION_SECONDS" -ge 300 && "$ADMIN_PATH_DURATION_SECONDS" -le 31536000 ]] && break
+    warn "请输入 300 到 31536000 之间的整数。"
+  done
   ADMIN_ALLOW_LEGACY_PATH="false"
 
   say "配置图源 API Key（全部可选，Bing 默认免 Key 可用）"
@@ -495,7 +503,7 @@ do_node_install() {
     warn "请输入 1024-65535 的端口。"
   done
   public_host="$(prompt_val "服务器 IP 或域名（用于自签证书 SAN）" "127.0.0.1")"
-  if [[ "$public_host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  if [[ "$public_host" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || "$public_host" == *:* ]]; then
     san="IP:${public_host}"
   else
     san="DNS:${public_host}"

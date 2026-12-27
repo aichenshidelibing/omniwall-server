@@ -6,7 +6,7 @@ const LIMITS = { type: 30, title: 200, content: 2000, contact: 200, token: 4096,
 function bodyOf(request) {
   return request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body) ? request.body : {};
 }
-function clientIp(request) { return request.ip || request.headers['x-forwarded-for']?.split(',')[0]?.trim() || 'unknown'; }
+function clientIp(request) { return request.ip || 'unknown'; }
 function hashIp(ip, salt = '') { return createHash('sha256').update(`${salt}:${ip}`).digest('hex'); }
 function text(value) { return typeof value === 'string' ? value.trim() : ''; }
 function bounded(value, max) { const result = text(value); return result.length <= max ? result : null; }

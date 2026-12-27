@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes, createHash } from 'node:crypto';
 import { createCaptchaVerifier } from './captcha/verify.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerRandomRoutes } from './routes/random.js';
@@ -9,50 +10,170 @@ import { registerNotificationRoutes } from './routes/notifications.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
 import { createAdminConfigRepository } from './db/repositories/admin-config.js';
 import { registerSecurity } from './security.js';
-import { randomBytes, createHash } from 'node:crypto';
 
-export function buildApp({ config, db, logger = true, https, captchaVerifier, capVerifier } = {}) {
-  const app = Fastify({ logger, trustProxy: config?.trustProxy ?? false, ...(https ? { https } : {}) });
-  const verifier = captchaVerifier || capVerifier || createCaptchaVerifier({
-    provider: config?.captchaProvider || 'none', serverUrl: config?.capServerUrl,
-    verifyPath: config?.capVerifyPath, secret: config?.capSecret,
-    timeoutMs: config?.capVerifyTimeoutMs, turnstileSecret: config?.turnstileSecret,
-    siteverifyUrl: config?.turnstileSiteverifyUrl
+function sha256(value) {
+  return createHash('sha256').update(String(value)).digest('hex');
+}
+
+function runMaintenance(db, logger) {
+  if (!db) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  try {
+    db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(nowSec);
+    db.prepare("DELETE FROM image_cache WHERE expires_at <= CURRENT_TIMESTAMP").run();
+    db.prepare("DELETE FROM image_cache_pool WHERE expires_at <= CURRENT_TIMESTAMP").run();
+    db.prepare("DELETE FROM recent_images WHERE expires_at <= CURRENT_TIMESTAMP").run();
+    db.prepare('DELETE FROM rate_limits WHERE window_started < ?').run(nowSec - 86400);
+    db.prepare('DELETE FROM security_audit WHERE id NOT IN (SELECT id FROM security_audit ORDER BY id DESC LIMIT 10000)').run();
+  } catch (error) {
+    logger?.warn?.({ err: error }, 'database maintenance cleanup failed');
+  }
+}
+
+export function buildApp({ config = {}, db, logger = true, https, captchaVerifier, capVerifier } = {}) {
+  const runtimeConfig = { ...config };
+  const app = Fastify({
+    logger,
+    trustProxy: runtimeConfig.trustProxy ?? false,
+    bodyLimit: runtimeConfig.maxRequestBodyBytes || 1048576,
+    ...(https ? { https } : {})
   });
-  app.decorate('captchaVerifier', verifier);
-  app.decorate('capVerifier', verifier);
-  app.decorate('adminConfig', createAdminConfigRepository(db, { env: process.env, encryptionRoot: config?.adminPassword }));
-  // Database-backed admin settings must be loaded before creating/rotating the entrypoint.
-  for (const [key, item] of Object.entries(app.adminConfig.metadata())) {
-    if (item.source === 'database') {
-      const value = app.adminConfig.get(key).value;
-      if (value) config[key] = value;
+
+  // 1. Load database-backed runtime secrets and settings BEFORE creating verifiers or entrypoints.
+  app.decorate('adminConfig', createAdminConfigRepository(db, { env: process.env, encryptionRoot: runtimeConfig.adminPassword }));
+  const syncAdminConfig = () => {
+    for (const [key, item] of Object.entries(app.adminConfig.metadata())) {
+      if (item.source === 'database') {
+        const value = app.adminConfig.get(key).value;
+        if (value) runtimeConfig[key] = value;
+      }
     }
-  }
-  const entrypointDuration = () => Number(config.adminPathDurationSeconds || 86400);
-  const now = Math.floor(Date.now() / 1000);
-  let entry = db.prepare('SELECT * FROM admin_entrypoints WHERE id=1').get();
-  if (!entry || entry.expires_at <= now) {
-    const token = config?.adminPathToken || randomBytes(48).toString('base64url');
-    const expiresAt = now + entrypointDuration();
-    db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,created_at,expires_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at').run(createHash('sha256').update(token).digest('hex'), now, expiresAt);
-    entry = { path_token: token, created_at: now, expires_at: expiresAt };
-  }
-  app.decorate('adminEntrypoint', { get token() { return entry.path_token; }, get expiresAt() { return entry.expires_at; }, rotate() { const token=randomBytes(48).toString('base64url'); const createdAt=Math.floor(Date.now()/1000), expiresAt=createdAt+entrypointDuration(); db.prepare('UPDATE admin_entrypoints SET path_token_hash=?,created_at=?,expires_at=? WHERE id=1').run(createHash('sha256').update(token).digest('hex'),createdAt,expiresAt); entry={path_token:token,created_at:createdAt,expires_at:expiresAt}; return entry; } });
-  registerSecurity(app, { db, config });
+  };
+  syncAdminConfig();
+
+  try {
+    const durRow = db?.prepare("SELECT value FROM settings WHERE key = 'adminPathDurationSeconds'").get();
+    if (durRow) {
+      const parsed = Number(JSON.parse(durRow.value));
+      if (Number.isSafeInteger(parsed) && parsed >= 300 && parsed <= 31536000) {
+        runtimeConfig.adminPathDurationSeconds = parsed;
+      }
+    }
+  } catch {}
+
+  const buildVerifier = () => {
+    if (captchaVerifier || capVerifier) return captchaVerifier || capVerifier;
+    try {
+      return createCaptchaVerifier({
+        provider: runtimeConfig.captchaProvider || 'none',
+        serverUrl: runtimeConfig.capServerUrl,
+        verifyPath: runtimeConfig.capVerifyPath,
+        secret: runtimeConfig.capSecret,
+        timeoutMs: runtimeConfig.capVerifyTimeoutMs,
+        turnstileSecret: runtimeConfig.turnstileSecret,
+        siteverifyUrl: runtimeConfig.turnstileSiteverifyUrl
+      });
+    } catch (error) {
+      app.log.warn({ err: error }, 'captcha verifier misconfigured; failing closed until configured');
+      return {
+        provider: runtimeConfig.captchaProvider || 'none',
+        async verify() {
+          throw error;
+        }
+      };
+    }
+  };
+
+  let activeVerifier = buildVerifier();
+  app.decorate('captchaVerifier', {
+    get provider() { return activeVerifier.provider; },
+    verify(token, context) { return activeVerifier.verify(token, context); }
+  });
+  app.decorate('capVerifier', app.captchaVerifier);
+  app.decorate('reloadRuntimeConfig', () => {
+    syncAdminConfig();
+    activeVerifier = buildVerifier();
+  });
+
+  // 2. Rotating admin entrypoint (never store plaintext token in DB; never leak /admin/null).
+  const entrypointDuration = () => Number(runtimeConfig.adminPathDurationSeconds || 86400);
+  const ensureEntrypoint = () => {
+    const now = Math.floor(Date.now() / 1000);
+    let row = db.prepare('SELECT * FROM admin_entrypoints WHERE id = 1').get();
+    if (!row || row.expires_at <= now) {
+      const token = !row && runtimeConfig.adminPathToken ? runtimeConfig.adminPathToken : randomBytes(48).toString('base64url');
+      const expiresAt = now + entrypointDuration();
+      db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(sha256(token), now, expiresAt);
+      return { path_token: token, path_token_hash: sha256(token), created_at: now, expires_at: expiresAt };
+    }
+    let inMemoryToken = null;
+    if (runtimeConfig.adminPathToken && sha256(runtimeConfig.adminPathToken) === row.path_token_hash) {
+      inMemoryToken = runtimeConfig.adminPathToken;
+    }
+    return { ...row, path_token: inMemoryToken };
+  };
+
+  let entry = ensureEntrypoint();
+  app.decorate('adminEntrypoint', {
+    get token() {
+      if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
+        entry = ensureEntrypoint();
+      }
+      return entry.path_token;
+    },
+    get expiresAt() {
+      if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
+        entry = ensureEntrypoint();
+      }
+      return entry.expires_at;
+    },
+    rotate() {
+      const token = randomBytes(48).toString('base64url');
+      const createdAt = Math.floor(Date.now() / 1000);
+      const expiresAt = createdAt + entrypointDuration();
+      const hashHex = sha256(token);
+      db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(hashHex, createdAt, expiresAt);
+      entry = { path_token: token, path_token_hash: hashHex, created_at: createdAt, expires_at: expiresAt };
+      return entry;
+    }
+  });
+
+  registerSecurity(app, { db, config: runtimeConfig });
   const publicRoot = join(fileURLToPath(new URL('..', import.meta.url)), 'public');
   app.register(fastifyStatic, { root: publicRoot });
+
   const page = async (_request, reply) => reply.sendFile('index.html', publicRoot);
   app.get('/', page);
-  app.get('/admin', async (request, reply) => { if (config.adminAllowLegacyPath) return page(request, reply); return reply.code(404).send({ error: 'not_found' }); });
-  app.get('/admin/:token', async (request, reply) => { const row=db.prepare('SELECT path_token_hash,expires_at FROM admin_entrypoints WHERE id=1').get(); if (!row || row.expires_at <= Math.floor(Date.now()/1000) || createHash('sha256').update(String(request.params.token)).digest('hex') !== row.path_token_hash) return reply.code(404).send({ error: 'not_found' }); return page(request, reply); });
-  for (const path of ['/docs', '/feedback', '/url-builder', '/featured', '/explore', '/daily']) app.get(path, page);
+  app.get('/admin', async (request, reply) => {
+    if (runtimeConfig.adminAllowLegacyPath) return page(request, reply);
+    return reply.code(404).send({ error: 'not_found' });
+  });
+  app.get('/admin/:token', async (request, reply) => {
+    const row = db.prepare('SELECT path_token_hash,expires_at FROM admin_entrypoints WHERE id = 1').get();
+    if (!row || row.expires_at <= Math.floor(Date.now() / 1000) || sha256(String(request.params.token)) !== row.path_token_hash) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    return page(request, reply);
+  });
+  for (const path of ['/docs', '/feedback', '/url-builder', '/featured', '/explore', '/daily']) {
+    app.get(path, page);
+  }
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/healthz', async () => ({ status: 'ok' }));
-  registerRandomRoutes(app, { config, db });
-  registerAdminRoutes(app, { db, config });
-  registerNotificationRoutes(app, { config, db });
-  registerFeedbackRoutes(app, { db, config });
-  app.addHook('onClose', async () => db?.close());
+
+  registerRandomRoutes(app, { config: runtimeConfig, db });
+  registerAdminRoutes(app, { db, config: runtimeConfig });
+  registerNotificationRoutes(app, { config: runtimeConfig, db });
+  registerFeedbackRoutes(app, { db, config: runtimeConfig });
+
+  const intervalMs = Math.max(30, Number(runtimeConfig.scheduleIntervalSeconds || 900)) * 1000;
+  const maintenanceTimer = setInterval(() => runMaintenance(db, app.log), intervalMs);
+  maintenanceTimer.unref?.();
+
+  app.addHook('onClose', async () => {
+    clearInterval(maintenanceTimer);
+    db?.close();
+  });
+
   return app;
 }

@@ -9,7 +9,9 @@ function boolean(value, fallback) {
 
 function integer(value, fallback, { min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER } = {}) {
   if (value === undefined || value === '') return fallback;
-  const parsed = Number(value);
+  const text = String(value).trim();
+  if (!/^-?\d+$/.test(text)) return fallback;
+  const parsed = Number(text);
   return Number.isSafeInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
 }
 
@@ -24,12 +26,14 @@ export function loadConfig(overrides = {}) {
     tlsCertFile: raw.TLS_CERT_FILE || '',
     databasePath: raw.DATABASE_PATH || './data/omniwall.sqlite',
     trustProxy: boolean(raw.TRUST_PROXY, false),
+    maxRequestBodyBytes: integer(raw.MAX_REQUEST_BODY_BYTES, 1048576, { min: 1024, max: 104857600 }),
+    scheduleIntervalSeconds: integer(raw.SCHEDULE_INTERVAL_SECONDS, 900, { min: 30, max: 86400 }),
     logLevel: raw.LOG_LEVEL || 'info',
     captchaProvider: String(raw.CAPTCHA_PROVIDER || raw.CAP_PROVIDER || 'none').toLowerCase(),
     capServerUrl: raw.CAP_SERVER_URL || '',
     capVerifyPath: raw.CAP_VERIFY_PATH || '/verify',
     capSecret: raw.CAP_SECRET || raw.CAP_VERIFY_SECRET || '',
-    capVerifyTimeoutMs: integer(raw.CAP_VERIFY_TIMEOUT_MS, 5000, { min: 1, max: 120000 }),
+    capVerifyTimeoutMs: integer(raw.CAP_VERIFY_TIMEOUT_MS, 5000, { min: 100, max: 120000 }),
     turnstileSecret: raw.TURNSTILE_SECRET || '',
     turnstileSiteverifyUrl: raw.TURNSTILE_SITEVERIFY_URL || 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
     siteName: raw.SITE_NAME || 'OmniWall',
@@ -41,7 +45,8 @@ export function loadConfig(overrides = {}) {
     bingApiUrl: raw.BING_API_URL || '',
     imageCacheTtlSeconds: integer(raw.IMAGE_CACHE_TTL_SECONDS, 900, { min: 1, max: 604800 }),
     imageRecentTtlSeconds: integer(raw.IMAGE_RECENT_TTL_SECONDS, 300, { min: 1, max: 604800 }),
-    adminUsername: raw.ADMIN_USERNAME || '',
+    imageFetchTimeoutMs: integer(raw.IMAGE_FETCH_TIMEOUT_MS, 8000, { min: 500, max: 60000 }),
+    adminUsername: raw.ADMIN_USERNAME || 'admin',
     adminPassword: raw.ADMIN_PASSWORD || '',
     adminPathDurationSeconds: integer(raw.ADMIN_PATH_DURATION_SECONDS, 86400, { min: 300, max: 31536000 }),
     adminAllowLegacyPath: boolean(raw.ADMIN_ALLOW_LEGACY_PATH, false),
@@ -59,8 +64,21 @@ export function loadConfig(overrides = {}) {
     notificationToken: raw.NOTIFICATION_TOKEN || '',
     notificationProviders: (() => {
       if (!raw.NOTIFICATION_PROVIDER || !raw.NOTIFICATION_CONFIG) return {};
-      try { return { [String(raw.NOTIFICATION_PROVIDER).toLowerCase()]: JSON.parse(raw.NOTIFICATION_CONFIG) }; }
-      catch { return {}; }
+      try {
+        const parsed = JSON.parse(raw.NOTIFICATION_CONFIG);
+        return parsed && typeof parsed === 'object' ? { [String(raw.NOTIFICATION_PROVIDER).toLowerCase()]: parsed } : {};
+      } catch {
+        return {};
+      }
     })()
   };
+}
+
+export function assertRequiredConfig(config) {
+  if (!config.adminPassword) {
+    throw new Error('Missing required environment variable: ADMIN_PASSWORD');
+  }
+  if (config.https && (!config.tlsKeyFile || !config.tlsCertFile)) {
+    throw new Error('HTTPS=true requires both TLS_KEY_FILE and TLS_CERT_FILE');
+  }
 }

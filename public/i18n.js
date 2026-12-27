@@ -198,7 +198,12 @@ window.OMNIWALL_I18N = {
     'admin.totpGen': '生成 TOTP 密钥',
     'admin.totpCode': '6 位动态验证码',
     'admin.totpVerify': '验证并启用',
-    'admin.totpEnabled': 'TOTP 验证成功并已启用'
+    'admin.totpEnabled': 'TOTP 验证成功并已启用',
+    'admin.totpRequired': '该账号已开启 2FA，请输入 6 位动态验证码',
+    'admin.totpDisable': '关闭 TOTP',
+    'admin.totpDisabled': 'TOTP 已关闭',
+    'admin.entrypointHidden': '服务重启后不保留明文入口，点击“立即轮换入口”可生成新的可查看地址',
+    'admin.invalidJson': 'JSON 格式无效，请检查后重试'
   },
   en: {
     'brand.sub': 'Liquid Glass Wallpaper Engine',
@@ -399,6 +404,11 @@ window.OMNIWALL_I18N = {
     'admin.totpGen': 'Generate TOTP Secret',
     'admin.totpCode': '6-digit code',
     'admin.totpVerify': 'Verify & Enable',
-    'admin.totpEnabled': 'TOTP verified and enabled'
+    'admin.totpEnabled': 'TOTP verified and enabled',
+    'admin.totpRequired': '2FA is enabled. Enter your 6-digit authenticator code.',
+    'admin.totpDisable': 'Disable TOTP',
+    'admin.totpDisabled': 'TOTP disabled',
+    'admin.entrypointHidden': 'Plaintext token is not stored across restarts. Click Rotate Entrypoint to generate a new viewable URL.',
+    'admin.invalidJson': 'Invalid JSON syntax. Please check and retry.'
   }
 };

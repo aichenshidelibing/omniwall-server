@@ -1,11 +1,13 @@
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { buildApp } from './app.js';
-import { loadConfig } from './config/env.js';
+import { loadConfig, assertRequiredConfig } from './config/env.js';
 import { createDatabase } from './db/database.js';
 import { migrate } from './db/migrate.js';
-import fs from 'node:fs';
 
 export async function startServer() {
   const config = loadConfig();
+  assertRequiredConfig(config);
   const db = createDatabase(config.databasePath);
   migrate(db);
   const httpsOptions = config.https
@@ -25,7 +27,7 @@ export async function startServer() {
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startServer().catch((error) => {
     console.error(error);
     process.exitCode = 1;
