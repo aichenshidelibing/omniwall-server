@@ -379,4 +379,61 @@ describe('comprehensive bugfix regressions', () => {
     await app.close();
     fetchMock.mockRestore();
   });
+
+  it('supports feedback tracking code, public reply vs internal note, search/filter counts, and admin delete', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+
+    const submit = await app.inject({
+      method: 'POST',
+      url: '/api/feedback',
+      payload: {
+        type: 'bug',
+        title: 'Pixabay crop issue',
+        content: 'Portrait orientation crops unexpectedly',
+        contact: 'user@example.test',
+        pageUrl: '/api/random?orientation=portrait'
+      }
+    });
+    expect(submit.statusCode).toBe(201);
+    const created = JSON.parse(submit.body);
+    expect(created.trackingCode).toMatch(/^OW-[A-F0-9]{8}$/);
+
+    const { cookie, csrf } = await loginAdmin(app);
+    const listRes = await app.inject({ method: 'GET', url: '/api/admin/feedback?type=bug&q=Pixabay', headers: { cookie } });
+    expect(listRes.statusCode).toBe(200);
+    const listData = JSON.parse(listRes.body);
+    expect(listData.feedback).toHaveLength(1);
+    expect(listData.counts).toMatchObject({ total: 1, pending: 1 });
+
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/feedback/${created.id}`,
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { status: 'resolved', publicReply: 'Fixed in latest release!', adminNote: 'Internal note secret' }
+    });
+    expect(patchRes.statusCode).toBe(200);
+
+    // Public tracking returns publicReply & status, never leaks contact or internal adminNote
+    const trackRes = await app.inject({ method: 'GET', url: `/api/feedback/track/${created.trackingCode}` });
+    expect(trackRes.statusCode).toBe(200);
+    const tracked = JSON.parse(trackRes.body).feedback;
+    expect(tracked).toMatchObject({ status: 'resolved', publicReply: 'Fixed in latest release!' });
+    expect(tracked.adminNote).toBeUndefined();
+    expect(tracked.admin_note).toBeUndefined();
+    expect(tracked.contact).toBeUndefined();
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/feedback/${created.id}`,
+      headers: { cookie, 'x-csrf-token': csrf }
+    });
+    expect(delRes.statusCode).toBe(200);
+
+    const trackMissing = await app.inject({ method: 'GET', url: `/api/feedback/track/${created.trackingCode}` });
+    expect(trackMissing.statusCode).toBe(404);
+
+    await app.close();
+  });
 });

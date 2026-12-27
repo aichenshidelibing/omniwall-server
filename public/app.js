@@ -47,7 +47,9 @@
       totpEnabled: false,
       needTotp: false,
       notifySelected: 'telegram',
-      feedbackFilter: ''
+      feedbackFilter: '',
+      feedbackType: '',
+      feedbackSearch: ''
     }
   };
 
@@ -887,6 +889,19 @@ Retry-After: 42
     return Boolean(customElements.get('cap-widget'));
   }
 
+  function readMyTickets() {
+    try {
+      const list = JSON.parse(localStorage.getItem('omniwall_my_tickets') || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  }
+
+  function saveMyTicket(item) {
+    const list = readMyTickets().filter((x) => x.code !== item.code);
+    list.unshift(item);
+    localStorage.setItem('omniwall_my_tickets', JSON.stringify(list.slice(0, 8)));
+  }
+
   function renderFeedback(view) {
     const capMode = store.pub.captchaProvider || 'none';
     const tsSiteKey = store.pub.turnstileSiteKey || '';
@@ -894,9 +909,30 @@ Retry-After: 42
     const capSiteKey = String(store.pub.capSiteKey || '').trim();
     const capReady = capMode === 'cap' && Boolean(capServerUrl && capSiteKey);
     const tsReady = capMode === 'turnstile' && Boolean(tsSiteKey);
+    let selectedType = 'bug';
     let turnstileToken = '';
     let capToken = '';
     let widgetId = null;
+
+    const types = [
+      { id: 'bug', name: 'feedback.t.bug', desc: 'feedback.t.bugDesc' },
+      { id: 'feature', name: 'feedback.t.feature', desc: 'feedback.t.featureDesc' },
+      { id: 'security', name: 'feedback.t.security', desc: 'feedback.t.securityDesc' },
+      { id: 'other', name: 'feedback.t.other', desc: 'feedback.t.otherDesc' }
+    ];
+
+    const renderRecentTickets = () => {
+      const list = readMyTickets();
+      if (!list.length) return '';
+      return `
+        <div class="stack mt-12">
+          <span class="field-hint">${esc(t('feedback.trackMyRecent'))}</span>
+          <div class="row">
+            ${list.map((x) => `<button type="button" class="btn btn-glass btn-sm" data-track-pick="${esc(x.code)}">${esc(x.code)}</button>`).join('')}
+          </div>
+        </div>
+      `;
+    };
 
     view.innerHTML = `
       <div class="page-head">
@@ -906,50 +942,166 @@ Retry-After: 42
         </div>
       </div>
 
-      <form class="lg-panel stack" id="feedback-form">
-        <div class="grid-2">
-          <div class="field">
-            <label for="fb-type">${esc(t('feedback.type'))}</label>
-            <select class="select" id="fb-type" name="type">
-              <option value="bug">${esc(t('feedback.t.bug'))}</option>
-              <option value="feature">${esc(t('feedback.t.feature'))}</option>
-              <option value="security">${esc(t('feedback.t.security'))}</option>
-              <option value="other">${esc(t('feedback.t.other'))}</option>
-            </select>
+      <div class="fb-layout">
+        <form class="lg-panel stack" id="feedback-form">
+          <strong>${esc(t('feedback.formTitle'))}</strong>
+
+          <div class="callout ok stack hidden" id="fb-receipt">
+            <div class="row-between">
+              <strong>${esc(t('feedback.receiptTitle'))}</strong>
+              <button type="button" class="btn btn-glass btn-sm" id="fb-copy-code">${esc(t('common.copy'))}</button>
+            </div>
+            <span class="soft">${esc(t('feedback.receiptDesc'))}</span>
+            <div class="code-box" id="fb-receipt-code"></div>
           </div>
+
           <div class="field">
-            <label for="fb-contact">${esc(t('feedback.contact'))}</label>
-            <input class="input" id="fb-contact" name="contact" maxlength="200" placeholder="${esc(t('feedback.contactPlaceholder'))}">
-          </div>
-        </div>
-        <div class="field">
-          <label for="fb-title">${esc(t('feedback.subject'))}</label>
-          <input class="input" id="fb-title" name="title" maxlength="200" required placeholder="${esc(t('feedback.subjectPlaceholder'))}">
-        </div>
-        <div class="field">
-          <label for="fb-content">${esc(t('feedback.content'))}</label>
-          <textarea class="textarea" id="fb-content" name="content" maxlength="2000" required placeholder="${esc(t('feedback.contentPlaceholder'))}"></textarea>
-        </div>
-        ${tsReady ? `
-          <div class="field">
-            <label>${esc(t('feedback.captcha'))} (Cloudflare Turnstile)</label>
-            <div class="captcha-host" id="ts-widget-host"></div>
-          </div>
-        ` : capReady ? `
-          <div class="field">
-            <label>${esc(t('feedback.captcha'))} (CAP)</label>
-            <div class="captcha-host" id="cap-widget-host">
-              <cap-widget id="cap-widget" data-cap-api-endpoint="${esc(`${capServerUrl}/${encodeURIComponent(capSiteKey)}/`)}"></cap-widget>
+            <label>${esc(t('feedback.type'))}</label>
+            <div class="fb-type-grid" id="fb-type-grid">
+              ${types.map((tp) => `
+                <button type="button" class="fb-type-tile ${tp.id === selectedType ? 'active' : ''}" data-fbtype="${tp.id}">
+                  <strong>${esc(t(tp.name))}</strong>
+                  <small>${esc(t(tp.desc))}</small>
+                </button>
+              `).join('')}
             </div>
           </div>
-        ` : capMode !== 'none' ? `
-          <div class="callout warn">${esc(t('feedback.captchaMisconfigured'))}</div>
-        ` : ''}
-        <div class="row">
-          <button type="submit" class="btn btn-primary" id="fb-submit">${esc(t('feedback.submit'))}</button>
-        </div>
-      </form>
+
+          <div class="field">
+            <div class="field-head">
+              <label for="fb-title">${esc(t('feedback.subject'))}</label>
+              <span class="char-count" id="fb-title-cnt">0 / 200</span>
+            </div>
+            <input class="input" id="fb-title" name="title" maxlength="200" required placeholder="${esc(t('feedback.subjectPlaceholder'))}">
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label for="fb-content">${esc(t('feedback.content'))}</label>
+              <span class="char-count" id="fb-content-cnt">0 / 2000</span>
+            </div>
+            <textarea class="textarea" id="fb-content" name="content" maxlength="2000" required placeholder="${esc(t('feedback.contentPlaceholder'))}"></textarea>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="fb-page">${esc(t('feedback.pageUrl'))}</label>
+              <input class="input" id="fb-page" name="pageUrl" maxlength="500" placeholder="${esc(t('feedback.pageUrlPlaceholder'))}">
+            </div>
+            <div class="field">
+              <label for="fb-contact">${esc(t('feedback.contact'))}</label>
+              <input class="input" id="fb-contact" name="contact" maxlength="200" placeholder="${esc(t('feedback.contactPlaceholder'))}">
+            </div>
+          </div>
+
+          ${tsReady ? `
+            <div class="field">
+              <label>${esc(t('feedback.captcha'))} (Cloudflare Turnstile)</label>
+              <div class="captcha-host" id="ts-widget-host"></div>
+            </div>
+          ` : capReady ? `
+            <div class="field">
+              <label>${esc(t('feedback.captcha'))} (CAP)</label>
+              <div class="captcha-host" id="cap-widget-host">
+                <cap-widget id="cap-widget" data-cap-api-endpoint="${esc(`${capServerUrl}/${encodeURIComponent(capSiteKey)}/`)}"></cap-widget>
+              </div>
+            </div>
+          ` : capMode !== 'none' ? `
+            <div class="callout warn">${esc(t('feedback.captchaMisconfigured'))}</div>
+          ` : ''}
+
+          <div class="row">
+            <button type="submit" class="btn btn-primary" id="fb-submit">${esc(t('feedback.submit'))}</button>
+          </div>
+        </form>
+
+        <aside class="lg-panel stack">
+          <div>
+            <strong>${esc(t('feedback.trackTitle'))}</strong>
+            <p class="section-sub mt-8">${esc(t('feedback.trackDesc'))}</p>
+          </div>
+          <form class="row" id="track-form">
+            <input class="input" id="track-input" name="code" placeholder="${esc(t('feedback.trackPlaceholder'))}" required>
+            <button type="submit" class="btn btn-primary btn-sm">${esc(t('feedback.trackBtn'))}</button>
+          </form>
+          <div id="track-recent">${renderRecentTickets()}</div>
+          <div id="track-result" class="stack hidden"></div>
+        </aside>
+      </div>
     `;
+
+    const doTrack = async (code) => {
+      const clean = String(code || '').trim().toUpperCase();
+      if (!clean) return;
+      const inp = $('#track-input');
+      if (inp) inp.value = clean;
+      const box = $('#track-result');
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="muted">${esc(t('common.loading'))}</div>`;
+      const { ok, data } = await fetchJson(`/api/feedback/track/${encodeURIComponent(clean)}`);
+      if (!ok || !data.feedback) {
+        box.innerHTML = `<div class="callout warn">${esc(t('feedback.trackNotFound'))}</div>`;
+        return;
+      }
+      const fb = data.feedback;
+      const s1 = 'done';
+      const s2 = fb.status === 'pending' ? '' : fb.status === 'in_progress' ? 'current' : 'done';
+      const s3 = fb.status === 'resolved' || fb.status === 'closed' ? 'done' : '';
+      const stCls = fb.status === 'resolved' ? 'badge-ok' : fb.status === 'in_progress' ? 'badge-blue' : fb.status === 'pending' ? 'badge-warn' : '';
+      box.innerHTML = `
+        <div class="provider-card">
+          <div class="row-between">
+            <strong>#${fb.id} · ${esc(fb.trackingCode)}</strong>
+            <span class="badge ${stCls}">${esc(t(`admin.st.${fb.status}`))}</span>
+          </div>
+          <div><strong>${esc(fb.title)}</strong></div>
+          <div class="track-steps">
+            <div class="track-step ${s1}">${esc(t('feedback.trackStep1'))}</div>
+            <div class="track-step ${s2}">${esc(t('feedback.trackStep2'))}</div>
+            <div class="track-step ${s3}">${esc(t('feedback.trackStep3'))}</div>
+          </div>
+          <div class="ticket-meta">
+            <span>${esc(t('feedback.submittedAt'))}: ${esc(fb.createdAt || '')}</span>
+            <span>${esc(t('feedback.updatedAt'))}: ${esc(fb.updatedAt || '')}</span>
+          </div>
+          ${fb.publicReply ? `
+            <div class="callout ok stack">
+              <strong>${esc(t('feedback.officialReply'))}</strong>
+              <div>${esc(fb.publicReply)}</div>
+            </div>
+          ` : `<div class="muted">${esc(t('feedback.noReplyYet'))}</div>`}
+        </div>
+      `;
+    };
+
+    $('#fb-type-grid')?.addEventListener('click', (e) => {
+      const tile = e.target.closest('[data-fbtype]');
+      if (!tile) return;
+      selectedType = tile.dataset.fbtype;
+      $$('#fb-type-grid .fb-type-tile').forEach((el) => el.classList.toggle('active', el.dataset.fbtype === selectedType));
+    });
+
+    $('#fb-title')?.addEventListener('input', (e) => {
+      const c = $('#fb-title-cnt');
+      if (c) c.textContent = `${e.target.value.length} / 200`;
+    });
+    $('#fb-content')?.addEventListener('input', (e) => {
+      const c = $('#fb-content-cnt');
+      if (c) c.textContent = `${e.target.value.length} / 2000`;
+    });
+
+    $('#track-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      doTrack(new FormData(e.target).get('code'));
+    });
+    $('#track-recent')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-track-pick]');
+      if (btn) doTrack(btn.dataset.trackPick);
+    });
+
+    let lastCode = '';
+    $('#fb-copy-code')?.addEventListener('click', () => lastCode && copyText(lastCode));
 
     if (tsReady) {
       loadTurnstileScript().then(() => {
@@ -969,12 +1121,8 @@ Retry-After: 42
       loadCapWidgetScript(capServerUrl).then(() => {
         const widget = $('#cap-widget');
         if (widget) {
-          widget.addEventListener('solve', (ev) => {
-            capToken = ev?.detail?.token || '';
-          });
-          widget.addEventListener('error', () => {
-            capToken = '';
-          });
+          widget.addEventListener('solve', (ev) => { capToken = ev?.detail?.token || ''; });
+          widget.addEventListener('error', () => { capToken = ''; });
         }
       });
     }
@@ -982,6 +1130,7 @@ Retry-After: 42
     $('#feedback-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));
+      body.type = selectedType;
       if (tsReady) {
         if (!turnstileToken) { toast(t('feedback.captchaMissing'), 'err'); return; }
         body.turnstileToken = turnstileToken;
@@ -993,7 +1142,7 @@ Retry-After: 42
         body.captchaToken = resolved;
       }
       const btn = $('#fb-submit');
-      if (btn) btn.disabled = true;
+      if (btn) { btn.disabled = true; btn.textContent = t('feedback.submitting'); }
       try {
         const { ok, data } = await fetchJson('/api/feedback', {
           method: 'POST',
@@ -1006,14 +1155,27 @@ Retry-After: 42
           if (capReady) { capToken = ''; $('#cap-widget')?.reset?.(); }
           return;
         }
-        toast(`${t('feedback.success')}${data.id}`, 'ok');
+        lastCode = data.trackingCode || `#${data.id}`;
+        toast(`${t('feedback.success')}${lastCode}`, 'ok');
+        const rc = $('#fb-receipt');
+        const rcc = $('#fb-receipt-code');
+        if (rcc) rcc.textContent = lastCode;
+        rc?.classList.remove('hidden');
+        if (data.trackingCode) {
+          saveMyTicket({ code: data.trackingCode, title: body.title });
+          const recentBox = $('#track-recent');
+          if (recentBox) recentBox.innerHTML = renderRecentTickets();
+          doTrack(data.trackingCode);
+        }
         e.target.reset();
+        const tc = $('#fb-title-cnt'); if (tc) tc.textContent = '0 / 200';
+        const cc = $('#fb-content-cnt'); if (cc) cc.textContent = '0 / 2000';
         turnstileToken = '';
         capToken = '';
         if (widgetId !== null && window.turnstile) window.turnstile.reset(widgetId);
         if (capReady) $('#cap-widget')?.reset?.();
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) { btn.disabled = false; btn.textContent = t('feedback.submit'); }
       }
     });
   }
@@ -1768,11 +1930,25 @@ Retry-After: 42
         return;
       }
 
-      /* ---- FEEDBACK ---- */
+      /* ---- FEEDBACK (FULL ADMIN TRIAGE & REPLY CONSOLE) ---- */
       if (tab === 'feedback') {
-        const q = store.admin.feedbackFilter ? `?status=${encodeURIComponent(store.admin.feedbackFilter)}` : '';
-        const d = await adminApi(`/api/admin/feedback${q}`);
+        const params = new URLSearchParams();
+        if (store.admin.feedbackFilter) params.set('status', store.admin.feedbackFilter);
+        if (store.admin.feedbackType) params.set('type', store.admin.feedbackType);
+        if (store.admin.feedbackSearch) params.set('q', store.admin.feedbackSearch);
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const d = await adminApi(`/api/admin/feedback${qs}`);
+        const c = d.counts || { total: d.feedback.length, pending: 0, in_progress: 0, resolved: 0, closed: 0, security: 0 };
         const statuses = ['', 'pending', 'in_progress', 'resolved', 'closed'];
+        const typeBadge = (tp) => {
+          const cls = tp === 'security' ? 'badge-err' : tp === 'bug' ? 'badge-warn' : tp === 'feature' ? 'badge-blue' : '';
+          return `<span class="badge ${cls}">${esc(t(`feedback.t.${tp}`) || tp)}</span>`;
+        };
+        const statusBadge = (st) => {
+          const cls = st === 'resolved' ? 'badge-ok' : st === 'in_progress' ? 'badge-blue' : st === 'pending' ? 'badge-warn' : '';
+          return `<span class="badge ${cls}">${esc(t(`admin.st.${st}`) || st)}</span>`;
+        };
+
         body.innerHTML = `
           <div class="lg-panel stack-lg">
             <div class="row-between">
@@ -1780,42 +1956,142 @@ Retry-After: 42
                 <h2 class="section-title">${esc(t('admin.feedbackTitle'))}</h2>
                 <p class="section-sub">${esc(t('admin.feedbackDesc'))}</p>
               </div>
-              <div class="segmented" id="fb-filter">
-                ${statuses.map((st) => `<button type="button" class="seg-btn ${store.admin.feedbackFilter === st ? 'active' : ''}" data-fst="${st}">${esc(st ? t(`admin.st.${st}`) : t('common.all'))}</button>`).join('')}
-              </div>
+              ${c.security > 0 ? `<span class="badge badge-err">${esc(t('admin.fbStatSecurity'))}: ${c.security}</span>` : ''}
             </div>
+
+            <div class="stat-grid">
+              <div class="stat-tile clickable" data-fst-tile=""><strong>${c.total}</strong><span>${esc(t('admin.fbStatAll'))}</span></div>
+              <div class="stat-tile clickable" data-fst-tile="pending"><strong>${c.pending}</strong><span>${esc(t('admin.st.pending'))}</span></div>
+              <div class="stat-tile clickable" data-fst-tile="in_progress"><strong>${c.in_progress}</strong><span>${esc(t('admin.st.in_progress'))}</span></div>
+              <div class="stat-tile clickable" data-fst-tile="resolved"><strong>${c.resolved}</strong><span>${esc(t('admin.st.resolved'))}</span></div>
+            </div>
+
+            <div class="stack">
+              <div class="row-between">
+                <div class="segmented" id="fb-filter">
+                  ${statuses.map((st) => `<button type="button" class="seg-btn ${store.admin.feedbackFilter === st ? 'active' : ''}" data-fst="${st}">${esc(st ? t(`admin.st.${st}`) : t('common.all'))}</button>`).join('')}
+                </div>
+                <div class="row">
+                  <select class="select select-auto" id="fb-type-filter">
+                    <option value="" ${store.admin.feedbackType === '' ? 'selected' : ''}>${esc(t('common.all'))}</option>
+                    <option value="bug" ${store.admin.feedbackType === 'bug' ? 'selected' : ''}>${esc(t('feedback.t.bug'))}</option>
+                    <option value="feature" ${store.admin.feedbackType === 'feature' ? 'selected' : ''}>${esc(t('feedback.t.feature'))}</option>
+                    <option value="security" ${store.admin.feedbackType === 'security' ? 'selected' : ''}>${esc(t('feedback.t.security'))}</option>
+                    <option value="other" ${store.admin.feedbackType === 'other' ? 'selected' : ''}>${esc(t('feedback.t.other'))}</option>
+                  </select>
+                </div>
+              </div>
+              <form class="row" id="fb-search-form">
+                <input class="input" id="fb-search-input" value="${esc(store.admin.feedbackSearch)}" placeholder="${esc(t('admin.feedbackSearch'))}">
+                <button type="submit" class="btn btn-glass btn-sm">${esc(t('common.reload'))}</button>
+              </form>
+            </div>
+
             <div class="stack">
               ${d.feedback.map((x) => `
-                <div class="provider-card">
+                <form class="provider-card" data-fb-form="${x.id}">
                   <div class="row-between">
                     <div class="row">
                       <strong>#${x.id} ${esc(x.title || 'Feedback')}</strong>
-                      <span class="badge">${esc(x.type)}</span>
+                      ${typeBadge(x.type)}
+                      ${statusBadge(x.status)}
+                      ${x.tracking_code ? `<button type="button" class="badge" data-copy-track="${esc(x.tracking_code)}">${esc(x.tracking_code)}</button>` : ''}
                     </div>
-                    <select class="select select-auto" data-fb-id="${x.id}">
-                      ${['pending', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${x.status === s ? 'selected' : ''}>${esc(t(`admin.st.${s}`))}</option>`).join('')}
-                    </select>
+                    <span class="field-hint">${esc(x.created_at || '')}</span>
                   </div>
-                  <p class="provider-desc">${esc(x.content)}</p>
-                  ${x.contact ? `<span class="field-hint">${esc(t('feedback.contact'))}: ${esc(x.contact)}</span>` : ''}
-                </div>
+
+                  <p class="ticket-content">${esc(x.content)}</p>
+
+                  <div class="ticket-meta">
+                    ${x.contact ? `<span>${esc(t('feedback.contact'))}: ${esc(x.contact)}</span>` : ''}
+                    ${x.page_url ? `<span>URL: ${esc(x.page_url)}</span>` : ''}
+                    ${x.user_agent ? `<span>UA: ${esc(x.user_agent.slice(0, 80))}</span>` : ''}
+                  </div>
+
+                  <div class="fb-triage-box">
+                    <div class="grid-2">
+                      <div class="field">
+                        <label>${esc(t('admin.publicReply'))}</label>
+                        <textarea class="textarea fb-textarea-sm" name="publicReply" placeholder="${esc(t('admin.publicReplyPh'))}">${esc(x.public_reply || '')}</textarea>
+                      </div>
+                      <div class="field">
+                        <label>${esc(t('admin.adminNote'))}</label>
+                        <textarea class="textarea fb-textarea-sm" name="adminNote" placeholder="${esc(t('admin.adminNotePh'))}">${esc(x.admin_note || '')}</textarea>
+                      </div>
+                    </div>
+                    <div class="row-between">
+                      <div class="row">
+                        <select class="select select-auto" name="status">
+                          ${['pending', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${x.status === s ? 'selected' : ''}>${esc(t(`admin.st.${s}`))}</option>`).join('')}
+                        </select>
+                        <button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.saveTriage'))}</button>
+                      </div>
+                      <button type="button" class="btn btn-danger btn-sm" data-del-fb="${x.id}">${esc(t('common.delete'))}</button>
+                    </div>
+                  </div>
+                </form>
               `).join('') || `<p class="muted">${esc(t('admin.noFeedback'))}</p>`}
             </div>
           </div>
         `;
+
         $('#fb-filter')?.addEventListener('click', (e) => {
           const btn = e.target.closest('[data-fst]');
           if (!btn) return;
           store.admin.feedbackFilter = btn.dataset.fst;
           loadAdminTab('feedback');
         });
-        body.onchange = async (e) => {
-          const sel = e.target.closest('[data-fb-id]');
-          if (!sel) return;
-          try {
-            await adminApi(`/api/admin/feedback/${sel.dataset.fbId}`, { method: 'PATCH', body: JSON.stringify({ status: sel.value }) });
-            toast(t('admin.feedbackUpdated'), 'ok');
-          } catch (err) { toast(err.message, 'err'); }
+        $('#fb-type-filter')?.addEventListener('change', (e) => {
+          store.admin.feedbackType = e.target.value;
+          loadAdminTab('feedback');
+        });
+        $('#fb-search-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          store.admin.feedbackSearch = String($('#fb-search-input')?.value || '').trim();
+          loadAdminTab('feedback');
+        });
+
+        $$('[data-fb-form]', body).forEach((form) => {
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const id = form.dataset.fbForm;
+            const f = new FormData(form);
+            try {
+              await adminApi(`/api/admin/feedback/${id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({
+                  status: String(f.get('status') || 'pending'),
+                  publicReply: String(f.get('publicReply') || ''),
+                  adminNote: String(f.get('adminNote') || '')
+                })
+              });
+              toast(t('admin.feedbackUpdated'), 'ok');
+              loadAdminTab('feedback');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        });
+
+        body.onclick = async (e) => {
+          const tile = e.target.closest('[data-fst-tile]');
+          if (tile) {
+            store.admin.feedbackFilter = tile.dataset.fstTile;
+            loadAdminTab('feedback');
+            return;
+          }
+          const cp = e.target.closest('[data-copy-track]');
+          if (cp) {
+            copyText(cp.dataset.copyTrack);
+            return;
+          }
+          const del = e.target.closest('[data-del-fb]');
+          if (del) {
+            if (!window.confirm(t('admin.feedbackDeleteConfirm'))) return;
+            try {
+              await adminApi(`/api/admin/feedback/${del.dataset.delFb}`, { method: 'DELETE' });
+              toast(t('admin.feedbackDeleted'), 'ok');
+              loadAdminTab('feedback');
+            } catch (err) { toast(err.message, 'err'); }
+          }
         };
         return;
       }

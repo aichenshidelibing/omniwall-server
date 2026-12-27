@@ -320,11 +320,34 @@ export function registerAdminRoutes(app, { db, config }) {
   });
 
   app.get('/api/admin/feedback', { preHandler: requireSession }, async (request) => {
-    const status = request.query?.status;
-    const rows = status
-      ? db.prepare('SELECT * FROM feedback WHERE status = ? ORDER BY created_at DESC LIMIT 200').all(status)
-      : db.prepare('SELECT * FROM feedback ORDER BY created_at DESC LIMIT 200').all();
-    return { feedback: rows };
+    const status = String(request.query?.status || '').trim();
+    const type = String(request.query?.type || '').trim();
+    const q = String(request.query?.q || '').trim();
+    const where = [];
+    const params = [];
+    if (status && ['pending', 'in_progress', 'resolved', 'closed'].includes(status)) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    if (type && ['bug', 'security', 'feature', 'other'].includes(type)) {
+      where.push('type = ?');
+      params.push(type);
+    }
+    if (q) {
+      where.push('(title LIKE ? OR content LIKE ? OR contact LIKE ? OR tracking_code LIKE ? OR admin_note LIKE ? OR public_reply LIKE ?)');
+      const like = `%${q}%`;
+      params.push(like, like, like, like, like, like);
+    }
+    const sql = `SELECT * FROM feedback${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY CASE WHEN status='pending' THEN 0 WHEN status='in_progress' THEN 1 ELSE 2 END, severity DESC, created_at DESC LIMIT 200`;
+    const rows = db.prepare(sql).all(...params);
+    const countRows = db.prepare('SELECT status, COUNT(*) AS cnt FROM feedback GROUP BY status').all();
+    const counts = { total: 0, pending: 0, in_progress: 0, resolved: 0, closed: 0 };
+    for (const r of countRows) {
+      counts[r.status] = r.cnt;
+      counts.total += r.cnt;
+    }
+    counts.security = db.prepare("SELECT COUNT(*) AS cnt FROM feedback WHERE type='security' AND status IN ('pending','in_progress')").get().cnt;
+    return { feedback: rows, counts };
   });
 
   app.get('/api/admin/api-keys', { preHandler: requireSession }, async () => ({
@@ -523,12 +546,22 @@ export function registerAdminRoutes(app, { db, config }) {
   });
 
   app.patch('/api/admin/feedback/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
-    const { status, adminNote = '' } = jsonBody(request);
+    const body = jsonBody(request);
+    const existing = db.prepare('SELECT * FROM feedback WHERE id = ?').get(Number(request.params.id));
+    if (!existing) return reply.code(404).send({ error: 'feedback_not_found' });
+    const status = body.status !== undefined ? String(body.status) : existing.status;
     if (!['pending', 'in_progress', 'resolved', 'closed'].includes(status)) {
       return reply.code(400).send({ error: 'invalid_status' });
     }
-    const result = db.prepare('UPDATE feedback SET status = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-      .run(status, String(adminNote).slice(0, 5000), Number(request.params.id));
+    const adminNote = body.adminNote !== undefined ? String(body.adminNote).slice(0, 5000) : existing.admin_note;
+    const publicReply = body.publicReply !== undefined ? String(body.publicReply).slice(0, 5000) : existing.public_reply;
+    db.prepare('UPDATE feedback SET status = ?, admin_note = ?, public_reply = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(status, adminNote, publicReply, Number(request.params.id));
+    return { ok: true };
+  });
+
+  app.delete('/api/admin/feedback/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+    const result = db.prepare('DELETE FROM feedback WHERE id = ?').run(Number(request.params.id));
     if (!result.changes) return reply.code(404).send({ error: 'feedback_not_found' });
     return { ok: true };
   });
