@@ -32,6 +32,7 @@ OmniWall Server 安装与管理脚本
   ./install.sh                进入交互式管理菜单
   ./install.sh --install      Docker 交互式安装或重新配置（推荐）
   ./install.sh --update       一键拉取代码、重建容器、健康检查并清理 <none> 镜像
+  ./install.sh --update --force  自动暂存本地冲突改动并强制同步远程最新代码后重建
   ./install.sh --status       查看容器状态、健康检查与最近日志
   ./install.sh --cleanup      清理 Docker 悬空 (<none>) 镜像与可选构建缓存
   ./install.sh --node         裸 Node.js + systemd 部署（需 root 权限）
@@ -462,26 +463,54 @@ do_docker_install() {
 
 do_update() {
   local skip_pull="${1:-0}"
+  local force_pull="${2:-0}"
   require_docker
   if [[ "$skip_pull" != "1" ]]; then
     say "开始一键更新 OmniWall..."
     if [[ -d "$SCRIPT_DIR/.git" ]]; then
-      if [[ -z "$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null || true)" ]]; then
-        local before_rev after_rev
-        before_rev="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
-        say "拉取最新代码 (git pull --ff-only)..."
-        if git -C "$SCRIPT_DIR" pull --ff-only; then
-          after_rev="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
-          if [[ -n "$before_rev" && "$before_rev" != "$after_rev" ]]; then
-            chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
-            say "代码已更新（${before_rev:0:7} -> ${after_rev:0:7}），使用新版脚本继续执行升级..."
-            exec "$SCRIPT_DIR/install.sh" --update-after-pull
-          fi
-        else
-          warn "git pull 失败，将使用当前本地代码继续构建。"
-        fi
+      local branch before_rev remote_rev dirty_tracked
+      branch="$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+      before_rev="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+
+      say "检查远程仓库更新 (origin/${branch})..."
+      if ! git -C "$SCRIPT_DIR" fetch origin "$branch"; then
+        warn "无法连接 GitHub 远程仓库，将使用当前本地代码重建。"
       else
-        warn "检测到本地有未提交修改，跳过 git pull，直接使用当前代码重建。"
+        remote_rev="$(git -C "$SCRIPT_DIR" rev-parse "origin/${branch}" 2>/dev/null || true)"
+        if [[ -n "$before_rev" && "$before_rev" == "$remote_rev" ]]; then
+          ok "代码已是最新版本 (${before_rev:0:7})"
+        else
+          # Ignore chmod +x (filemode) and untracked files; only check real tracked content diffs
+          dirty_tracked="$(git -C "$SCRIPT_DIR" -c core.filemode=false diff --name-only HEAD 2>/dev/null || true)"
+          if [[ -n "$dirty_tracked" ]]; then
+            warn "检测到以下受跟踪文件有本地修改："
+            printf '%s\n' "$dirty_tracked" | sed 's/^/  - /'
+            if [[ "$force_pull" == "1" ]] || { [[ -t 0 ]] && prompt_yn "是否自动暂存本地修改 (git stash) 并拉取远程最新版本？" "y"; }; then
+              git -C "$SCRIPT_DIR" stash push -m "auto-stash before omniwall update $(date +%Y%m%d-%H%M%S)" >/dev/null
+              ok "已自动暂存本地修改（可用 git stash pop 恢复）"
+            else
+              die "本地修改会阻止拉取更新。请先提交/还原修改，或运行：./install.sh --update --force"
+            fi
+          fi
+
+          # Reset pure filemode-only noise (e.g. manual chmod +x) so git pull --ff-only always succeeds
+          if git -C "$SCRIPT_DIR" -c core.filemode=false merge --ff-only "origin/${branch}"; then
+            chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
+            ok "代码已更新：${before_rev:0:7} -> ${remote_rev:0:7}"
+            say "使用新版脚本继续构建与重启..."
+            exec "$SCRIPT_DIR/install.sh" --update-after-pull
+          else
+            warn "快进合并失败（可能存在分叉提交）。"
+            if [[ "$force_pull" == "1" ]] || { [[ -t 0 ]] && prompt_yn "是否强制同步到 origin/${branch}（保留 .env 和 data/）？" "y"; }; then
+              git -C "$SCRIPT_DIR" reset --hard "origin/${branch}"
+              chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
+              ok "已强制同步到最新提交：${remote_rev:0:7}"
+              exec "$SCRIPT_DIR/install.sh" --update-after-pull
+            else
+              die "已取消更新。如需强制同步远程代码，请运行：./install.sh --update --force"
+            fi
+          fi
+        fi
       fi
     fi
   fi
@@ -684,8 +713,14 @@ main() {
   case "${1:-}" in
     "")          interactive_menu ;;
     --install)   do_docker_install ;;
-    --update)    do_update 0 ;;
-    --update-after-pull) do_update 1 ;;
+    --update)
+      if [[ "${2:-}" == "--force" || "${2:-}" == "-f" ]]; then
+        do_update 0 1
+      else
+        do_update 0 0
+      fi
+      ;;
+    --update-after-pull) do_update 1 0 ;;
     --status)    do_status ;;
     --cleanup)   do_cleanup ;;
     --node)      do_node_install ;;
