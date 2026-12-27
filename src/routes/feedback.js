@@ -26,7 +26,7 @@ export function registerFeedbackRoutes(app, { db, config = {} }) {
     if (!type || !TYPES.has(type)) return reply.code(400).send({ ok: false, error: 'invalid_type' });
     if (!title || !content) return reply.code(400).send({ ok: false, error: 'title_and_content_required' });
     if (contact === null) return reply.code(400).send({ ok: false, error: 'contact_too_long' });
-    const token = bounded(body['cf-turnstile-response'] || body.turnstileToken || body.captchaToken || '', LIMITS.token);
+    const token = bounded(body['cf-turnstile-response'] || body.turnstileToken || body['cap-token'] || body.capToken || body.captchaToken || '', LIMITS.token);
     if (token === null) return reply.code(400).send({ ok: false, error: 'captcha_token_too_long' });
     try {
       const verification = await (app.captchaVerifier || { verify: async () => ({ success: true }) }).verify(token, { ip: clientIp(request), action: 'feedback' });

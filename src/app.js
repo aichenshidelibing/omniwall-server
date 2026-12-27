@@ -23,7 +23,7 @@ function runMaintenance(db, logger) {
     db.prepare("DELETE FROM image_cache WHERE expires_at <= CURRENT_TIMESTAMP").run();
     db.prepare("DELETE FROM image_cache_pool WHERE expires_at <= CURRENT_TIMESTAMP").run();
     db.prepare("DELETE FROM recent_images WHERE expires_at <= CURRENT_TIMESTAMP").run();
-    db.prepare('DELETE FROM rate_limits WHERE window_started < ?').run(nowSec - 86400);
+    db.prepare('DELETE FROM rate_limits WHERE window_started < ?').run(nowSec - 172800);
     db.prepare('DELETE FROM security_audit WHERE id NOT IN (SELECT id FROM security_audit ORDER BY id DESC LIMIT 10000)').run();
   } catch (error) {
     logger?.warn?.({ err: error }, 'database maintenance cleanup failed');
@@ -56,11 +56,12 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         if (key === 'captchaProvider') runtimeConfig.captchaProvider = config.captchaProvider || 'none';
         else if (key === 'turnstileSiteKey') runtimeConfig.turnstileSiteKey = config.turnstileSiteKey || '';
         else if (key === 'capServerUrl') runtimeConfig.capServerUrl = config.capServerUrl || '';
+        else if (key === 'capSiteKey') runtimeConfig.capSiteKey = config.capSiteKey || '';
         else if (key === 'capVerifyPath') runtimeConfig.capVerifyPath = config.capVerifyPath || '/verify';
       }
     }
     try {
-      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','imageCacheTtlSeconds','imageRecentTtlSeconds')").all() || [];
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay')").all() || [];
       const rowMap = new Map(rows.map((r) => [r.key, r.value]));
       if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
       for (const [k, rawVal] of rowMap.entries()) {
@@ -70,6 +71,9 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         if (k === 'siteFavicon' && typeof val === 'string') runtimeConfig.siteFavicon = val.trim();
         if (k === 'imageCacheTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageCacheTtlSeconds = Number(val);
         if (k === 'imageRecentTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageRecentTtlSeconds = Number(val);
+        if (k === 'apiRatePerMinute' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 10000) runtimeConfig.apiRatePerMinute = Number(val);
+        if (k === 'apiRatePerHour' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 100000) runtimeConfig.apiRatePerHour = Number(val);
+        if (k === 'apiRatePerDay' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 1000000) runtimeConfig.apiRatePerDay = Number(val);
       }
     } catch {}
   };
@@ -81,6 +85,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       return createCaptchaVerifier({
         provider: runtimeConfig.captchaProvider || 'none',
         serverUrl: runtimeConfig.capServerUrl,
+        siteKey: runtimeConfig.capSiteKey,
         verifyPath: runtimeConfig.capVerifyPath,
         secret: runtimeConfig.capSecret,
         timeoutMs: runtimeConfig.capVerifyTimeoutMs,
@@ -208,7 +213,13 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       siteLogoSource,
       captchaProvider: runtimeConfig.captchaProvider || 'none',
       turnstileSiteKey: runtimeConfig.captchaProvider === 'turnstile' ? (runtimeConfig.turnstileSiteKey || '') : '',
-      capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : ''
+      capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : '',
+      capSiteKey: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capSiteKey || '') : '',
+      rateLimits: {
+        perMinute: Number(runtimeConfig.apiRatePerMinute ?? runtimeConfig.apiRateMax ?? 30),
+        perHour: Number(runtimeConfig.apiRatePerHour ?? 300),
+        perDay: Number(runtimeConfig.apiRatePerDay ?? 1500)
+      }
     };
   });
 

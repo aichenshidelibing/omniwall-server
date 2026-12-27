@@ -9,9 +9,66 @@ function sourceConfig(config) {
   };
 }
 
+export const ALL_SOURCES = ['pixabay', 'unsplash', 'pexels', 'bing'];
+
 export function configuredSources(config) {
   const map = sourceConfig(config);
   return SOURCES.filter((s) => Boolean(map[s].key) || s === 'bing');
+}
+
+export async function checkSourceConnectivity(config, name) {
+  const map = sourceConfig(config);
+  const cfg = map[name];
+  const checkedAt = new Date().toISOString();
+  if (!cfg) {
+    return { source: name, configured: false, reachable: false, statusCode: null, latencyMs: 0, error: 'unknown_source', checkedAt };
+  }
+  if (name !== 'bing' && !cfg.key) {
+    return { source: name, configured: false, reachable: false, statusCode: null, latencyMs: 0, error: 'not_configured', checkedAt };
+  }
+
+  const started = Date.now();
+  try {
+    let url;
+    let headers = {};
+    if (name === 'bing') {
+      url = new URL(cfg.url);
+      if (url.hostname.endsWith('bing.com')) url.searchParams.set('n', '1');
+    } else if (name === 'pixabay') {
+      url = new URL(cfg.url);
+      url.searchParams.set('key', cfg.key);
+      url.searchParams.set('q', 'nature');
+      url.searchParams.set('per_page', '3');
+    } else if (name === 'unsplash') {
+      url = new URL(cfg.url);
+      url.searchParams.set('client_id', cfg.key);
+      url.searchParams.set('count', '1');
+    } else if (name === 'pexels') {
+      url = new URL(cfg.curatedUrl);
+      url.searchParams.set('per_page', '1');
+      headers = { Authorization: cfg.key };
+    }
+    const r = await fetchWithTimeout(url, { headers }, Math.min(6000, config.imageFetchTimeoutMs || 6000));
+    const latencyMs = Date.now() - started;
+    if (!r.ok) {
+      return { source: name, configured: true, reachable: false, statusCode: r.status, latencyMs, error: `HTTP ${r.status}`, checkedAt };
+    }
+    return { source: name, configured: true, reachable: true, statusCode: r.status, latencyMs, error: '', checkedAt };
+  } catch (error) {
+    return {
+      source: name,
+      configured: true,
+      reachable: false,
+      statusCode: null,
+      latencyMs: Date.now() - started,
+      error: error?.name === 'AbortError' ? 'timeout' : (error?.message || 'network_error'),
+      checkedAt
+    };
+  }
+}
+
+export async function checkAllSourcesConnectivity(config) {
+  return Promise.all(ALL_SOURCES.map((name) => checkSourceConnectivity(config, name)));
 }
 
 function shuffle(list) {

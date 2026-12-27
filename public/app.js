@@ -22,12 +22,22 @@
   const store = {
     lang: localStorage.getItem('omniwall_lang') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'),
     theme: localStorage.getItem('omniwall_theme') || 'light',
-    pub: { siteName: 'OmniWall', siteFavicon: '', siteLogoUrl: '', siteLogoSource: 'default', captchaProvider: 'none', turnstileSiteKey: '', capServerUrl: '' },
+    pub: {
+      siteName: 'OmniWall',
+      siteFavicon: '',
+      siteLogoUrl: '',
+      siteLogoSource: 'default',
+      captchaProvider: 'none',
+      turnstileSiteKey: '',
+      capServerUrl: '',
+      capSiteKey: '',
+      rateLimits: { perMinute: 30, perHour: 300, perDay: 1500 }
+    },
     ambientUrl: '',
-    explore: { query: 'wallpaper', source: 'random', orientation: '', reload: false, current: null, history: [] },
+    explore: { query: 'wallpaper', source: 'random', orientation: '', current: null, history: [] },
     featured: { category: 'nature', items: [] },
     daily: { orientation: '', current: null },
-    builder: { endpoint: '/api/random', query: 'nature', source: 'random', orientation: '', info: true, reload: false, noStore: false, apiKey: '', snippetTab: 'curl', lastJson: '', lastImage: '' },
+    builder: { endpoint: '/api/random', query: 'nature', source: 'random', orientation: '', info: true, apiKey: '', snippetTab: 'curl', lastJson: '', lastImage: '' },
     admin: {
       authenticated: false,
       username: '',
@@ -284,10 +294,6 @@
             <option value="portrait" ${st.orientation === 'portrait' ? 'selected' : ''}>${esc(t('common.portrait'))}</option>
           </select>
         </div>
-        <label class="ios-switch">
-          <input type="checkbox" name="reload" ${st.reload ? 'checked' : ''}>
-          <span>${esc(t('explore.bypass'))}</span>
-        </label>
         <button type="submit" class="btn btn-primary">${esc(t('explore.fetch'))}</button>
       </form>
 
@@ -319,7 +325,6 @@
       if (st.query) u.searchParams.set('query', st.query);
       if (st.source && st.source !== 'random') u.searchParams.set('source', st.source);
       if (st.orientation) u.searchParams.set('orientation', st.orientation);
-      if (st.reload) u.searchParams.set('reload', 'true');
       if (info) u.searchParams.set('info', 'true');
       return u.toString();
     };
@@ -376,7 +381,6 @@
       st.query = String(f.get('query') || 'wallpaper').trim();
       st.source = String(f.get('source') || 'random');
       st.orientation = String(f.get('orientation') || '');
-      st.reload = Boolean(f.get('reload'));
       runFetch();
     });
     $('#ex-copy-img')?.addEventListener('click', () => st.current?.url && copyText(st.current.url));
@@ -566,8 +570,6 @@
           </div>
           <div class="row">
             <label class="ios-switch"><input type="checkbox" name="info" ${st.info ? 'checked' : ''}><span>${esc(t('builder.info'))}</span></label>
-            <label class="ios-switch"><input type="checkbox" name="reload" ${st.reload ? 'checked' : ''}><span>${esc(t('builder.reload'))}</span></label>
-            <label class="ios-switch"><input type="checkbox" name="noStore" ${st.noStore ? 'checked' : ''}><span>${esc(t('builder.noStore'))}</span></label>
           </div>
           <div class="field">
             <label for="b-key">${esc(t('builder.apiKey'))}</label>
@@ -610,8 +612,6 @@
       if (st.endpoint === '/api/random' && st.source && st.source !== 'random') u.searchParams.set('source', st.source);
       if (st.orientation) u.searchParams.set('orientation', st.orientation);
       if (forceInfo === null ? st.info : forceInfo) u.searchParams.set('info', 'true');
-      if (st.reload) u.searchParams.set('reload', 'true');
-      if (st.noStore) u.searchParams.set('noStore', 'true');
       return u.toString();
     };
 
@@ -643,8 +643,6 @@
       st.source = String(f.get('source') || 'random');
       st.orientation = String(f.get('orientation') || '');
       st.info = Boolean(f.get('info'));
-      st.reload = Boolean(f.get('reload'));
-      st.noStore = Boolean(f.get('noStore'));
       st.apiKey = String(f.get('apiKey') || '').trim();
       sync();
     };
@@ -683,40 +681,126 @@
     sync();
   }
 
-  /* ===================== PAGE: DOCS ===================== */
+  /* ===================== PAGE: DOCS (PURE DETAILED API REFERENCE) ===================== */
   function renderDocs(view) {
     const base = location.origin;
+    const rl = store.pub.rateLimits || { perMinute: 30, perHour: 300, perDay: 1500 };
+    const sampleJson = JSON.stringify({
+      ok: true,
+      url: 'https://pixabay.com/get/..._1280.jpg',
+      source: 'pixabay',
+      title: 'mountain, lake, sunrise, landscape',
+      author: 'Alexas_Fotos',
+      author_url: 'https://pixabay.com/users/Alexas_Fotos-686414/',
+      source_url: 'https://pixabay.com/photos/...',
+      cached: true
+    }, null, 2);
+
     view.innerHTML = `
       <div class="page-head">
         <div>
           <h1>${esc(t('docs.title'))}</h1>
           <p>${esc(t('docs.desc'))}</p>
         </div>
+        <span class="badge badge-blue">Base URL: ${esc(base)}</span>
       </div>
 
       <div class="stack-lg">
         <section class="lg-panel stack">
           <strong>${esc(t('docs.endpointsTitle'))}</strong>
-          <div class="code-box">GET ${esc(base)}/api/random?query=nature&amp;source=pixabay&amp;info=true
-GET ${esc(base)}/api/daily?orientation=landscape&amp;info=true
-GET ${esc(base)}/healthz</div>
+          <div class="table-wrap">
+            <table class="glass-table">
+              <thead><tr><th>${esc(t('docs.ep.colMethod'))}</th><th>${esc(t('docs.ep.colPath'))}</th><th>${esc(t('docs.ep.colDesc'))}</th></tr></thead>
+              <tbody>
+                <tr><td><span class="badge badge-ok">GET</span></td><td><code>/api/random</code></td><td>${esc(t('docs.ep.random'))}</td></tr>
+                <tr><td><span class="badge badge-ok">GET</span></td><td><code>/random</code></td><td>${esc(t('docs.ep.randomAlias'))}</td></tr>
+                <tr><td><span class="badge badge-ok">GET</span></td><td><code>/api/daily</code></td><td>${esc(t('docs.ep.daily'))}</td></tr>
+                <tr><td><span class="badge badge-ok">GET</span></td><td><code>/api/bg</code></td><td>${esc(t('docs.ep.bg'))}</td></tr>
+                <tr><td><span class="badge badge-blue">POST</span></td><td><code>/api/feedback</code></td><td>${esc(t('docs.ep.feedback'))}</td></tr>
+                <tr><td><span class="badge">GET</span></td><td><code>/healthz</code></td><td>${esc(t('docs.ep.healthz'))}</td></tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section class="lg-panel stack">
           <strong>${esc(t('docs.paramsTitle'))}</strong>
           <div class="table-wrap">
             <table class="glass-table">
-              <thead><tr><th>${esc(t('docs.col.param'))}</th><th>${esc(t('docs.col.default'))}</th><th>${esc(t('docs.col.desc'))}</th></tr></thead>
+              <thead><tr><th>${esc(t('docs.col.param'))}</th><th>${esc(t('docs.col.type'))}</th><th>${esc(t('docs.col.default'))}</th><th>${esc(t('docs.col.desc'))}</th></tr></thead>
               <tbody>
-                <tr><td><code>query</code></td><td><code>wallpaper</code></td><td>${esc(t('docs.p.query'))}</td></tr>
-                <tr><td><code>source</code></td><td><code>random</code></td><td>${esc(t('docs.p.source'))}</td></tr>
-                <tr><td><code>orientation</code></td><td><code>""</code></td><td>${esc(t('docs.p.orientation'))}</td></tr>
-                <tr><td><code>preset</code></td><td><code>""</code></td><td>${esc(t('docs.p.preset'))}</td></tr>
-                <tr><td><code>info</code></td><td><code>false</code></td><td>${esc(t('docs.p.info'))}</td></tr>
-                <tr><td><code>reload</code></td><td><code>false</code></td><td>${esc(t('docs.p.reload'))}</td></tr>
-                <tr><td><code>noStore</code></td><td><code>false</code></td><td>${esc(t('docs.p.noStore'))}</td></tr>
+                <tr><td><code>query</code></td><td>string</td><td><code>wallpaper</code></td><td>${esc(t('docs.p.query'))}</td></tr>
+                <tr><td><code>source</code></td><td>string</td><td><code>random</code></td><td>${esc(t('docs.p.source'))}</td></tr>
+                <tr><td><code>orientation</code></td><td>string</td><td><code>""</code></td><td>${esc(t('docs.p.orientation'))}</td></tr>
+                <tr><td><code>preset</code></td><td>string</td><td><code>""</code></td><td>${esc(t('docs.p.preset'))}</td></tr>
+                <tr><td><code>info</code></td><td>boolean</td><td><code>false</code></td><td>${esc(t('docs.p.info'))}</td></tr>
               </tbody>
             </table>
+          </div>
+        </section>
+
+        <section class="lg-panel stack">
+          <strong>${esc(t('docs.responseTitle'))}</strong>
+          <p class="soft">${esc(t('docs.responseDesc'))}</p>
+          <div class="split-grid">
+            <div class="code-box">${esc(sampleJson)}</div>
+            <div class="table-wrap">
+              <table class="glass-table">
+                <thead><tr><th>${esc(t('docs.field.colField'))}</th><th>${esc(t('docs.col.type'))}</th><th>${esc(t('docs.col.desc'))}</th></tr></thead>
+                <tbody>
+                  <tr><td><code>ok</code></td><td>boolean</td><td>${esc(t('docs.field.ok'))}</td></tr>
+                  <tr><td><code>url</code></td><td>string</td><td>${esc(t('docs.field.url'))}</td></tr>
+                  <tr><td><code>source</code></td><td>string</td><td>${esc(t('docs.field.source'))}</td></tr>
+                  <tr><td><code>title</code></td><td>string</td><td>${esc(t('docs.field.title'))}</td></tr>
+                  <tr><td><code>author</code></td><td>string</td><td>${esc(t('docs.field.author'))}</td></tr>
+                  <tr><td><code>author_url</code></td><td>string</td><td>${esc(t('docs.field.authorUrl'))}</td></tr>
+                  <tr><td><code>source_url</code></td><td>string</td><td>${esc(t('docs.field.sourceUrl'))}</td></tr>
+                  <tr><td><code>cached</code></td><td>boolean</td><td>${esc(t('docs.field.cached'))}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="lg-panel stack">
+          <strong>${esc(t('docs.examplesTitle'))}</strong>
+          <div class="grid-2">
+            <div class="stack">
+              <span class="badge">cURL</span>
+              <div class="code-box"># 302 图片直链
+curl -I "${esc(base)}/api/random?query=nature&amp;orientation=landscape"
+
+# JSON 元数据
+curl "${esc(base)}/api/random?query=minimal&amp;info=true"
+
+# 使用预设
+curl "${esc(base)}/api/random?preset=hero-nature&amp;info=true"</div>
+            </div>
+            <div class="stack">
+              <span class="badge">JavaScript (Fetch)</span>
+              <div class="code-box">const res = await fetch('${esc(base)}/api/random?query=ocean&amp;info=true');
+const photo = await res.json();
+if (photo.ok) {
+  document.querySelector('img').src = photo.url;
+}</div>
+            </div>
+            <div class="stack">
+              <span class="badge">Python (requests)</span>
+              <div class="code-box">import requests
+
+r = requests.get(
+    "${esc(base)}/api/daily",
+    params={"orientation": "landscape", "info": "true"},
+    timeout=10,
+)
+print(r.json()["url"])</div>
+            </div>
+            <div class="stack">
+              <span class="badge">HTML / Markdown</span>
+              <div class="code-box">&lt;img src="${esc(base)}/api/random?query=nature" alt="Wallpaper" /&gt;
+
+![Daily Wallpaper](${esc(base)}/api/daily)</div>
+            </div>
           </div>
         </section>
 
@@ -725,37 +809,93 @@ GET ${esc(base)}/healthz</div>
             <strong>${esc(t('docs.authTitle'))}</strong>
             <p class="soft">${esc(t('docs.authDesc'))}</p>
             <div class="code-box">curl -H "X-API-Key: owk_your_key" \\
+  "${esc(base)}/api/random?info=true"
+
+curl -H "Authorization: Bearer owk_your_key" \\
   "${esc(base)}/api/random?info=true"</div>
           </section>
+
           <section class="lg-panel stack">
-            <strong>${esc(t('docs.deployTitle'))}</strong>
-            <p class="soft">${esc(t('docs.deployDesc'))}</p>
-            <div class="code-box">./install.sh          # 交互式安装与管理
-./install.sh --update # 一键更新并清理 &lt;none&gt; 镜像</div>
+            <strong>${esc(t('docs.rateTitle'))}</strong>
+            <p class="soft">${esc(t('docs.rateDesc'))}</p>
+            <div class="grid-3">
+              <div class="stat-tile"><strong>${rl.perMinute}</strong><span>${esc(t('docs.rate.min'))} (${esc(t('docs.rate.unit'))})</span></div>
+              <div class="stat-tile"><strong>${rl.perHour}</strong><span>${esc(t('docs.rate.hour'))} (${esc(t('docs.rate.unit'))})</span></div>
+              <div class="stat-tile"><strong>${rl.perDay}</strong><span>${esc(t('docs.rate.day'))} (${esc(t('docs.rate.unit'))})</span></div>
+            </div>
+            <div class="code-box">HTTP/1.1 429 Too Many Requests
+Retry-After: 42
+{"error":"rate_limited","window":"minute","limit":${rl.perMinute},"retryAfterSeconds":42}</div>
           </section>
         </div>
+
+        <section class="lg-panel stack">
+          <strong>${esc(t('docs.statusTitle'))}</strong>
+          <div class="table-wrap">
+            <table class="glass-table">
+              <thead><tr><th>Code</th><th>${esc(t('docs.col.desc'))}</th></tr></thead>
+              <tbody>
+                <tr><td><code>200</code></td><td>${esc(t('docs.st.200'))}</td></tr>
+                <tr><td><code>302</code></td><td>${esc(t('docs.st.302'))}</td></tr>
+                <tr><td><code>400</code></td><td>${esc(t('docs.st.400'))}</td></tr>
+                <tr><td><code>401</code></td><td>${esc(t('docs.st.401'))}</td></tr>
+                <tr><td><code>403</code></td><td>${esc(t('docs.st.403'))}</td></tr>
+                <tr><td><code>404</code></td><td>${esc(t('docs.st.404'))}</td></tr>
+                <tr><td><code>429</code></td><td>${esc(t('docs.st.429'))}</td></tr>
+                <tr><td><code>503</code></td><td>${esc(t('docs.st.503'))}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
     `;
   }
 
-  /* ===================== PAGE: FEEDBACK ===================== */
-  function loadTurnstileScript() {
-    if (window.turnstile) return Promise.resolve();
-    return new Promise((resolve) => {
+  /* ===================== PAGE: FEEDBACK (TURNSTILE + REAL CAP WIDGET!) ===================== */
+  function loadExternalScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing) { resolve(); return; }
       const s = document.createElement('script');
-      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.src = src;
       s.async = true;
       s.defer = true;
-      s.onload = resolve;
-      s.onerror = resolve;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load ${src}`));
       document.head.appendChild(s);
     });
+  }
+
+  function loadTurnstileScript() {
+    if (window.turnstile) return Promise.resolve();
+    return loadExternalScript('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit').catch(() => {});
+  }
+
+  async function loadCapWidgetScript(capServerUrl) {
+    if (customElements.get('cap-widget')) return true;
+    const base = String(capServerUrl || '').replace(/\/$/, '');
+    const candidates = [
+      ...(base ? [`${base}/assets/widget.js`] : []),
+      'https://cdn.jsdelivr.net/npm/@cap.js/widget'
+    ];
+    for (const url of candidates) {
+      try {
+        await loadExternalScript(url);
+        if (customElements.get('cap-widget')) return true;
+      } catch {}
+    }
+    return Boolean(customElements.get('cap-widget'));
   }
 
   function renderFeedback(view) {
     const capMode = store.pub.captchaProvider || 'none';
     const tsSiteKey = store.pub.turnstileSiteKey || '';
+    const capServerUrl = String(store.pub.capServerUrl || '').replace(/\/$/, '');
+    const capSiteKey = String(store.pub.capSiteKey || '').trim();
+    const capReady = capMode === 'cap' && Boolean(capServerUrl && capSiteKey);
+    const tsReady = capMode === 'turnstile' && Boolean(tsSiteKey);
     let turnstileToken = '';
+    let capToken = '';
     let widgetId = null;
 
     view.innerHTML = `
@@ -790,16 +930,20 @@ GET ${esc(base)}/healthz</div>
           <label for="fb-content">${esc(t('feedback.content'))}</label>
           <textarea class="textarea" id="fb-content" name="content" maxlength="2000" required placeholder="${esc(t('feedback.contentPlaceholder'))}"></textarea>
         </div>
-        ${capMode === 'turnstile' && tsSiteKey ? `
+        ${tsReady ? `
           <div class="field">
             <label>${esc(t('feedback.captcha'))} (Cloudflare Turnstile)</label>
-            <div id="ts-widget-host"></div>
+            <div class="captcha-host" id="ts-widget-host"></div>
           </div>
-        ` : capMode === 'cap' ? `
+        ` : capReady ? `
           <div class="field">
-            <label for="fb-cap">${esc(t('feedback.captcha'))} (CAP)</label>
-            <input class="input" id="fb-cap" name="captchaToken" required placeholder="${esc(t('feedback.capTokenPlaceholder'))}">
+            <label>${esc(t('feedback.captcha'))} (CAP)</label>
+            <div class="captcha-host" id="cap-widget-host">
+              <cap-widget id="cap-widget" data-cap-api-endpoint="${esc(`${capServerUrl}/${encodeURIComponent(capSiteKey)}/`)}"></cap-widget>
+            </div>
           </div>
+        ` : capMode !== 'none' ? `
+          <div class="callout warn">${esc(t('feedback.captchaMisconfigured'))}</div>
         ` : ''}
         <div class="row">
           <button type="submit" class="btn btn-primary" id="fb-submit">${esc(t('feedback.submit'))}</button>
@@ -807,7 +951,7 @@ GET ${esc(base)}/healthz</div>
       </form>
     `;
 
-    if (capMode === 'turnstile' && tsSiteKey) {
+    if (tsReady) {
       loadTurnstileScript().then(() => {
         const host = $('#ts-widget-host');
         if (host && window.turnstile) {
@@ -821,12 +965,32 @@ GET ${esc(base)}/healthz</div>
       });
     }
 
+    if (capReady) {
+      loadCapWidgetScript(capServerUrl).then(() => {
+        const widget = $('#cap-widget');
+        if (widget) {
+          widget.addEventListener('solve', (ev) => {
+            capToken = ev?.detail?.token || '';
+          });
+          widget.addEventListener('error', () => {
+            capToken = '';
+          });
+        }
+      });
+    }
+
     $('#feedback-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target));
-      if (capMode === 'turnstile' && tsSiteKey) {
+      if (tsReady) {
         if (!turnstileToken) { toast(t('feedback.captchaMissing'), 'err'); return; }
         body.turnstileToken = turnstileToken;
+      } else if (capReady) {
+        const widget = $('#cap-widget');
+        const resolved = capToken || body['cap-token'] || widget?.token || '';
+        if (!resolved) { toast(t('feedback.captchaMissing'), 'err'); return; }
+        body['cap-token'] = resolved;
+        body.captchaToken = resolved;
       }
       const btn = $('#fb-submit');
       if (btn) btn.disabled = true;
@@ -839,12 +1003,15 @@ GET ${esc(base)}/healthz</div>
         if (!ok) {
           toast(data.error || 'Submit failed', 'err');
           if (widgetId !== null && window.turnstile) window.turnstile.reset(widgetId);
+          if (capReady) { capToken = ''; $('#cap-widget')?.reset?.(); }
           return;
         }
         toast(`${t('feedback.success')}${data.id}`, 'ok');
         e.target.reset();
         turnstileToken = '';
+        capToken = '';
         if (widgetId !== null && window.turnstile) window.turnstile.reset(widgetId);
+        if (capReady) $('#cap-widget')?.reset?.();
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -988,16 +1155,38 @@ GET ${esc(base)}/healthz</div>
     body.innerHTML = `<div class="lg-panel muted">${esc(t('common.loading'))}</div>`;
 
     try {
-      /* ---- OVERVIEW ---- */
+      /* ---- OVERVIEW (WITH SOURCE CONNECTIVITY MONITOR!) ---- */
       if (tab === 'overview') {
-        const [h, k, fb, pr, ep] = await Promise.all([
+        const [h, k, fb, pr, ep, mon] = await Promise.all([
           adminApi('/api/admin/sources/health'),
           adminApi('/api/admin/api-keys'),
           adminApi('/api/admin/feedback'),
           adminApi('/api/admin/presets'),
-          adminApi('/api/admin/entrypoint')
+          adminApi('/api/admin/entrypoint'),
+          adminApi('/api/admin/sources/monitor')
         ]);
         const fullEp = ep.available && ep.path ? `${location.origin}${ep.path}` : '';
+        const renderMonitorCards = (list) => list.map((m) => {
+          const cls = !m.configured ? '' : m.reachable === true ? 'badge-ok' : m.reachable === false ? 'badge-err' : '';
+          const dotCls = !m.configured ? 'off' : m.reachable === true ? '' : m.reachable === false ? 'err' : 'off';
+          const label = !m.configured
+            ? t('admin.monitor.unset')
+            : m.reachable === true
+              ? `${t('admin.monitor.ok')} (${m.statusCode} · ${m.latencyMs}ms)`
+              : m.reachable === false
+                ? `${t('admin.monitor.fail')} (${m.error || m.statusCode || 'error'})`
+                : t('admin.monitor.unchecked');
+          return `
+            <div class="monitor-card">
+              <div class="row">
+                <span class="dot ${dotCls}"></span>
+                <strong>${esc(m.source.toUpperCase())}</strong>
+              </div>
+              <span class="badge ${cls}">${esc(label)}</span>
+            </div>
+          `;
+        }).join('');
+
         body.innerHTML = `
           <div class="lg-panel stack">
             <div class="row-between">
@@ -1013,6 +1202,17 @@ GET ${esc(base)}/healthz</div>
               <div class="stat-tile"><strong>${fb.feedback.length}</strong><span>${esc(t('admin.stat.feedback'))}</span></div>
               <div class="stat-tile"><strong>${pr.presets.length}</strong><span>${esc(t('admin.stat.presets'))}</span></div>
             </div>
+          </div>
+
+          <div class="lg-panel stack">
+            <div class="row-between">
+              <div>
+                <strong>${esc(t('admin.monitor.title'))}</strong>
+                <p class="section-sub mt-8">${esc(t('admin.monitor.desc'))}</p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="mon-check-all">${esc(t('admin.monitor.checkAll'))}</button>
+            </div>
+            <div class="monitor-grid" id="mon-grid">${renderMonitorCards(mon.sources || [])}</div>
           </div>
 
           <div class="lg-panel stack">
@@ -1037,6 +1237,19 @@ GET ${esc(base)}/healthz</div>
         `;
         let currentEp = fullEp;
         $('#ov-refresh')?.addEventListener('click', () => loadAdminTab('overview'));
+        $('#mon-check-all')?.addEventListener('click', async () => {
+          const btn = $('#mon-check-all');
+          if (btn) { btn.disabled = true; btn.textContent = t('admin.monitor.checking'); }
+          try {
+            const res = await adminApi('/api/admin/sources/monitor/check', { method: 'POST' });
+            const grid = $('#mon-grid');
+            if (grid) grid.innerHTML = renderMonitorCards(res.sources || []);
+          } catch (err) {
+            toast(err.message, 'err');
+          } finally {
+            if (btn) { btn.disabled = false; btn.textContent = t('admin.monitor.checkAll'); }
+          }
+        });
         $('#ep-copy')?.addEventListener('click', () => currentEp && copyText(currentEp));
         $('#ep-rotate')?.addEventListener('click', async () => {
           try {
@@ -1128,8 +1341,19 @@ GET ${esc(base)}/healthz</div>
           if (!btn) return;
           btn.disabled = true;
           try {
-            const { ok, data } = await fetchJson(`/api/random?source=${encodeURIComponent(btn.dataset.testSrc)}&info=true&reload=true`);
-            toast(ok && data.url ? `${btn.dataset.testSrc}: ${t('admin.sourceOk')}` : `${btn.dataset.testSrc}: ${data.error || 'failed'}`, ok ? 'ok' : 'err');
+            const res = await adminApi('/api/admin/sources/monitor/check', {
+              method: 'POST',
+              body: JSON.stringify({ source: btn.dataset.testSrc })
+            });
+            const m = res.result || {};
+            toast(
+              m.reachable
+                ? `${btn.dataset.testSrc}: ${t('admin.monitor.ok')} (${m.statusCode} · ${m.latencyMs}ms)`
+                : `${btn.dataset.testSrc}: ${t('admin.monitor.fail')} (${m.error || m.statusCode || 'error'})`,
+              m.reachable ? 'ok' : 'err'
+            );
+          } catch (err) {
+            toast(err.message, 'err');
           } finally { btn.disabled = false; }
         };
         return;
@@ -1145,7 +1369,7 @@ GET ${esc(base)}/healthz</div>
           const tsSite = config.turnstileSiteKey || {};
           const tsSec = config.turnstileSecret || {};
           const capUrl = config.capServerUrl || {};
-          const capPath = config.capVerifyPath || {};
+          const capSite = config.capSiteKey || {};
           const capSec = config.capSecret || {};
 
           body.innerHTML = `
@@ -1179,19 +1403,22 @@ GET ${esc(base)}/healthz</div>
                   </div>
                 </div>
               ` : `
+                <div class="field">
+                  <label>${esc(t('admin.captcha.capUrl'))} ${statusBadgeFor(capUrl)}</label>
+                  <input class="input" name="capServerUrl" type="url" value="${esc(capUrl.value || '')}" placeholder="https://cap.example.com">
+                  <span class="field-hint">${esc(t('admin.captcha.capUrlHint'))}</span>
+                </div>
                 <div class="grid-2">
                   <div class="field">
-                    <label>${esc(t('admin.captcha.capUrl'))} ${statusBadgeFor(capUrl)}</label>
-                    <input class="input" name="capServerUrl" type="url" value="${esc(capUrl.value || '')}" placeholder="https://captcha.example.com">
+                    <label>${esc(t('admin.captcha.capSiteKey'))} ${statusBadgeFor(capSite)}</label>
+                    <input class="input" name="capSiteKey" value="${esc(capSite.value || '')}" placeholder="a1b2c3d4e5">
+                    <span class="field-hint">${esc(t('admin.captcha.capSiteKeyHint'))}</span>
                   </div>
                   <div class="field">
-                    <label>${esc(t('admin.captcha.capPath'))}</label>
-                    <input class="input" name="capVerifyPath" value="${esc(capPath.value || '/verify')}" placeholder="/verify">
+                    <label>${esc(t('admin.captcha.capSecret'))} ${statusBadgeFor(capSec)}</label>
+                    <input class="input" name="capSecret" type="password" autocomplete="off" placeholder="${esc(capSec.configured ? t('admin.src.keepHint') : 'secret...')}">
+                    <span class="field-hint">${esc(t('admin.captcha.capSecretHint'))}</span>
                   </div>
-                </div>
-                <div class="field">
-                  <label>${esc(t('admin.captcha.capSecret'))} ${statusBadgeFor(capSec)}</label>
-                  <input class="input" name="capSecret" type="password" autocomplete="off" placeholder="${esc(capSec.configured ? t('admin.src.keepHint') : 'secret...')}">
                 </div>
               `}
 
@@ -1219,7 +1446,7 @@ GET ${esc(base)}/healthz</div>
                 if (sec) payload.turnstileSecret = sec;
               } else if (selected === 'cap') {
                 payload.capServerUrl = String(f.get('capServerUrl') || '').trim();
-                payload.capVerifyPath = String(f.get('capVerifyPath') || '/verify').trim();
+                payload.capSiteKey = String(f.get('capSiteKey') || '').trim();
                 const sec = String(f.get('capSecret') || '').trim();
                 if (sec) payload.capSecret = sec;
               }
@@ -1638,6 +1865,28 @@ GET ${esc(base)}/healthz</div>
               </div>
             </div>
 
+            <div class="provider-card">
+              <div class="row-between">
+                <strong>${esc(t('admin.rate.title'))}</strong>
+                <button type="button" class="btn btn-glass btn-sm" id="rate-default-btn">${esc(t('admin.rate.resetDefault'))}</button>
+              </div>
+              <p class="provider-desc">${esc(t('admin.rate.desc'))}</p>
+              <div class="grid-3">
+                <div class="field">
+                  <label>${esc(t('admin.rate.minute'))}</label>
+                  <input class="input" id="rl-min" name="apiRatePerMinute" type="number" min="1" max="10000" value="${esc(s.apiRatePerMinute ?? store.pub.rateLimits?.perMinute ?? 30)}" required>
+                </div>
+                <div class="field">
+                  <label>${esc(t('admin.rate.hour'))}</label>
+                  <input class="input" id="rl-hour" name="apiRatePerHour" type="number" min="1" max="100000" value="${esc(s.apiRatePerHour ?? store.pub.rateLimits?.perHour ?? 300)}" required>
+                </div>
+                <div class="field">
+                  <label>${esc(t('admin.rate.day'))}</label>
+                  <input class="input" id="rl-day" name="apiRatePerDay" type="number" min="1" max="1000000" value="${esc(s.apiRatePerDay ?? store.pub.rateLimits?.perDay ?? 1500)}" required>
+                </div>
+              </div>
+            </div>
+
             <div class="grid-2">
               <div class="field">
                 <label>${esc(t('admin.cacheTtl'))}</label>
@@ -1731,6 +1980,13 @@ GET ${esc(base)}/healthz</div>
           } catch (err) { toast(err.message, 'err'); }
         });
 
+        $('#rate-default-btn')?.addEventListener('click', () => {
+          const m = $('#rl-min'); const h = $('#rl-hour'); const d2 = $('#rl-day');
+          if (m) m.value = '30';
+          if (h) h.value = '300';
+          if (d2) d2.value = '1500';
+        });
+
         $('#dur-presets')?.addEventListener('click', (e) => {
           const btn = e.target.closest('[data-dur]');
           if (!btn) return;
@@ -1747,6 +2003,9 @@ GET ${esc(base)}/healthz</div>
               ...s,
               siteName: String(f.get('siteName') || 'OmniWall').trim(),
               siteFavicon: String(f.get('siteFavicon') || '').trim(),
+              apiRatePerMinute: Number(f.get('apiRatePerMinute') || 30),
+              apiRatePerHour: Number(f.get('apiRatePerHour') || 300),
+              apiRatePerDay: Number(f.get('apiRatePerDay') || 1500),
               imageCacheTtlSeconds: Number(f.get('imageCacheTtlSeconds') || 900),
               imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300),
               adminPathDurationSeconds: Number(f.get('adminPathDurationSeconds') || 86400)

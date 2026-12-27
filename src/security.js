@@ -13,7 +13,38 @@ function isExpired(expiresAt) {
   return Number.isFinite(ts) && ts <= Date.now();
 }
 
-const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' https: data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; font-src 'self' https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+function originOf(url) {
+  if (!url) return '';
+  try { return new URL(url).origin; } catch { return ''; }
+}
+
+function buildCsp(config) {
+  const capOrigin = originOf(config.capServerUrl);
+  const scriptSrc = ["'self'", "'wasm-unsafe-eval'", 'https://challenges.cloudflare.com', 'https://cdn.jsdelivr.net', capOrigin].filter(Boolean).join(' ');
+  const connectSrc = ["'self'", 'https://challenges.cloudflare.com', 'https://cdn.jsdelivr.net', capOrigin].filter(Boolean).join(' ');
+  const frameSrc = ['https://challenges.cloudflare.com', capOrigin].filter(Boolean).join(' ');
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' https: data:",
+    `connect-src ${connectSrc}`,
+    `frame-src ${frameSrc}`,
+    "worker-src 'self' blob:",
+    "font-src 'self' https:",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'"
+  ].join('; ');
+}
+
+function isPublicRateLimitedPath(url) {
+  const path = String(url || '').split('?')[0];
+  if (path === '/random') return true;
+  if (!path.startsWith('/api/')) return false;
+  if (path.startsWith('/api/admin/') || path.startsWith('/api/public/')) return false;
+  return true;
+}
 
 export function registerSecurity(app, { db, config = {} }) {
   const security = createSecurityRepository(db);
@@ -23,12 +54,10 @@ export function registerSecurity(app, { db, config = {} }) {
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    reply.header('Content-Security-Policy', CSP);
+    reply.header('Content-Security-Policy', buildCsp(config));
 
     const origin = request.headers.origin;
     const allowed = config.corsOrigins || [];
-    // Same-origin requests and deployments without CORS configuration must remain usable.
-    // Only reject an explicitly cross-origin request when an allow-list is configured.
     const crossOrigin = Boolean(origin) && !allowed.includes(origin);
     if (origin && !crossOrigin) reply.header('Access-Control-Allow-Origin', origin).header('Vary', 'Origin');
     if (request.method === 'OPTIONS') {
@@ -41,27 +70,48 @@ export function registerSecurity(app, { db, config = {} }) {
     }
     if (crossOrigin && allowed.length) return reply.code(403).send({ error: 'origin_not_allowed' });
 
-    if (request.url.startsWith('/api/')) {
-      const limit = Number(config.apiRateMax || 120);
-      const window = Number(config.apiRateWindowSeconds || 60);
+    if (isPublicRateLimitedPath(request.url)) {
+      const perMinute = Math.max(1, Number(config.apiRatePerMinute ?? config.apiRateMax ?? 30));
+      const perHour = Math.max(1, Number(config.apiRatePerHour ?? 300));
+      const perDay = Math.max(1, Number(config.apiRatePerDay ?? 1500));
+
       const presented = request.headers['x-api-key']
         || (typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ') ? request.headers.authorization.slice(7) : '');
-      let rateKey = `api:${hashIp(clientIp(request), config.ipHashSalt || '')}`;
-      let rateMax = limit;
-      let rateWindow = window;
       if (presented) {
         const row = security.db.prepare('SELECT * FROM api_keys WHERE key_hash=? AND enabled=1')
           .get(createHash('sha256').update(String(presented)).digest('hex'));
         if (row && !isExpired(row.expires_at)) {
           request.apiKey = row;
-          rateKey = `key:${row.id}`;
-          rateMax = row.unlimited ? Number(config.apiKeyAbuseRateMax || 600) : Number(row.rate_limit || limit);
-          rateWindow = row.unlimited ? Number(config.apiKeyAbuseRateWindowSeconds || 60) : window;
+          const rateKey = `key:${row.id}`;
+          const rateMax = row.unlimited ? Number(config.apiKeyAbuseRateMax || 600) : Number(row.rate_limit || perMinute);
+          const rateWindow = row.unlimited ? Number(config.apiKeyAbuseRateWindowSeconds || 60) : 60;
           security.db.prepare('UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE id=?').run(row.id);
+          if (!security.allowRate(rateKey, rateMax, rateWindow)) {
+            reply.header('Retry-After', String(rateWindow));
+            return reply.code(429).send({ error: 'rate_limited', window: 'api_key', limit: rateMax });
+          }
+          return;
         }
       }
-      if (!security.allowRate(rateKey, rateMax, rateWindow)) {
-        return reply.code(429).send({ error: 'rate_limited' });
+
+      const ipHash = hashIp(clientIp(request), config.ipHashSalt || '');
+      reply.header('X-RateLimit-Limit-Minute', String(perMinute));
+      reply.header('X-RateLimit-Limit-Hour', String(perHour));
+      reply.header('X-RateLimit-Limit-Day', String(perDay));
+
+      const check = security.allowRateMulti([
+        { name: 'minute', key: `api:min:${ipHash}`, limit: perMinute, windowSeconds: 60 },
+        { name: 'hour', key: `api:hour:${ipHash}`, limit: perHour, windowSeconds: 3600 },
+        { name: 'day', key: `api:day:${ipHash}`, limit: perDay, windowSeconds: 86400 }
+      ]);
+      if (!check.allowed) {
+        reply.header('Retry-After', String(check.retryAfterSeconds));
+        return reply.code(429).send({
+          error: 'rate_limited',
+          window: check.window,
+          limit: check.limit,
+          retryAfterSeconds: check.retryAfterSeconds
+        });
       }
     }
   });

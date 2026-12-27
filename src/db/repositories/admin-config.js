@@ -8,8 +8,9 @@ export const ADMIN_CONFIG_FIELDS = {
   bingApiUrl: { env: 'BING_API_URL', label: 'Bing API URL', secret: false, url: true },
   captchaProvider: { env: 'CAPTCHA_PROVIDER', label: 'CAPTCHA Provider', secret: false },
   capServerUrl: { env: 'CAP_SERVER_URL', label: 'CAP Server URL', secret: false, url: true },
+  capSiteKey: { env: 'CAP_SITE_KEY', label: 'CAP Site Key', secret: false },
   capVerifyPath: { env: 'CAP_VERIFY_PATH', label: 'CAP Verify Path', secret: false },
-  capSecret: { env: 'CAP_SECRET', label: 'CAP Secret', secret: true },
+  capSecret: { env: 'CAP_SECRET', label: 'CAP Secret Key', secret: true },
   turnstileSiteKey: { env: 'TURNSTILE_SITE_KEY', label: 'Turnstile Site Key', secret: false },
   turnstileSecret: { env: 'TURNSTILE_SECRET', label: 'Turnstile Secret Key', secret: true }
 };

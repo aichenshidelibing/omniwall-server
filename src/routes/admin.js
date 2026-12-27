@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
 import QRCode from 'qrcode';
-import { configuredSources } from '../services/image-service.js';
+import { configuredSources, checkAllSourcesConnectivity, checkSourceConnectivity, ALL_SOURCES } from '../services/image-service.js';
 import { hashIp } from '../db/repositories/security.js';
 import { ADMIN_CONFIG_FIELDS } from '../db/repositories/admin-config.js';
 
@@ -288,6 +288,16 @@ export function registerAdminRoutes(app, { db, config }) {
     if (Object.hasOwn(settings, 'adminPathDurationSeconds') && !validEntrypointDuration(settings.adminPathDurationSeconds)) {
       return reply.code(400).send({ error: 'invalid_admin_path_duration', min: ENTRYPOINT_DURATION_MIN, max: ENTRYPOINT_DURATION_MAX });
     }
+    const validPositive = (v, max) => Number.isSafeInteger(Number(v)) && Number(v) >= 1 && Number(v) <= max;
+    if (Object.hasOwn(settings, 'apiRatePerMinute') && !validPositive(settings.apiRatePerMinute, 10000)) {
+      return reply.code(400).send({ error: 'invalid_rate_limit', field: 'apiRatePerMinute', min: 1, max: 10000 });
+    }
+    if (Object.hasOwn(settings, 'apiRatePerHour') && !validPositive(settings.apiRatePerHour, 100000)) {
+      return reply.code(400).send({ error: 'invalid_rate_limit', field: 'apiRatePerHour', min: 1, max: 100000 });
+    }
+    if (Object.hasOwn(settings, 'apiRatePerDay') && !validPositive(settings.apiRatePerDay, 1000000)) {
+      return reply.code(400).send({ error: 'invalid_rate_limit', field: 'apiRatePerDay', min: 1, max: 1000000 });
+    }
     const save = db.transaction(() => {
       const stmt = db.prepare('INSERT INTO settings (key,value,updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP');
       for (const [key, value] of Object.entries(settings)) {
@@ -409,9 +419,39 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true };
   });
 
+  let monitorCache = [];
+
   app.get('/api/admin/sources/health', { preHandler: requireSession }, async () => ({
     sources: configuredSources(config).map((source) => ({ source, configured: true }))
   }));
+
+  app.get('/api/admin/sources/monitor', { preHandler: requireSession }, async () => {
+    const configured = new Set(configuredSources(config));
+    const map = new Map(monitorCache.map((item) => [item.source, item]));
+    const sources = ALL_SOURCES.map((source) => map.get(source) || {
+      source,
+      configured: configured.has(source),
+      reachable: null,
+      statusCode: null,
+      latencyMs: null,
+      error: configured.has(source) ? '' : 'not_configured',
+      checkedAt: null
+    });
+    return { sources };
+  });
+
+  app.post('/api/admin/sources/monitor/check', { preHandler: [requireSession, requireCsrf] }, async (request) => {
+    const target = String(request.query?.source || jsonBody(request).source || '').trim().toLowerCase();
+    if (target && ALL_SOURCES.includes(target)) {
+      const single = await checkSourceConnectivity(config, target);
+      const map = new Map(monitorCache.map((item) => [item.source, item]));
+      map.set(target, single);
+      monitorCache = ALL_SOURCES.map((s) => map.get(s)).filter(Boolean);
+      return { ok: true, result: single, sources: monitorCache };
+    }
+    monitorCache = await checkAllSourcesConnectivity(config);
+    return { ok: true, sources: monitorCache };
+  });
 
   app.post('/api/admin/cache/clear', { preHandler: [requireSession, requireCsrf] }, async () => {
     const tables = ['image_cache', 'image_cache_pool', 'recent_images', 'daily_images'];

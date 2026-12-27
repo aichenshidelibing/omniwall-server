@@ -312,4 +312,71 @@ describe('comprehensive bugfix regressions', () => {
 
     await app.close();
   });
+
+  it('supports tiagozip/cap standalone siteKey+secret siteverify, CSP allowance, source monitor, and 3-tier API rate limits', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const s = String(url);
+      if (s.includes('/site123/siteverify')) {
+        return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ images: [{ url: '/bing.jpg', copyright: 'Bing' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie, csrf } = await loginAdmin(app);
+
+    // 1. Configure CAP standalone (URL + Site Key + Secret Key)
+    const capSave = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/config',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { captchaProvider: 'cap', capServerUrl: 'https://cap.example.test', capSiteKey: 'site123', capSecret: 'sec456' } }
+    });
+    expect(capSave.statusCode).toBe(200);
+
+    const pub = await app.inject({ method: 'GET', url: '/api/public/config' });
+    expect(pub.headers['content-security-policy']).toContain('https://cap.example.test');
+    expect(pub.headers['content-security-policy']).toContain('worker-src');
+    expect(JSON.parse(pub.body)).toMatchObject({ captchaProvider: 'cap', capServerUrl: 'https://cap.example.test', capSiteKey: 'site123' });
+
+    // Submit feedback with cap-token -> verifies against /site123/siteverify
+    const fb = await app.inject({
+      method: 'POST',
+      url: '/api/feedback',
+      payload: { type: 'bug', title: 'CAP test', content: 'Works with widget', 'cap-token': 'tok-ok' }
+    });
+    expect(fb.statusCode).toBe(201);
+    const verifyCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/site123/siteverify'));
+    expect(verifyCall).toBeTruthy();
+    expect(JSON.parse(verifyCall[1].body)).toEqual({ secret: 'sec456', response: 'tok-ok' });
+
+    // 2. Source connectivity monitor
+    const mon = await app.inject({ method: 'POST', url: '/api/admin/sources/monitor/check', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(mon.statusCode).toBe(200);
+    const monSources = JSON.parse(mon.body).sources;
+    expect(monSources.find((s) => s.source === 'bing')).toMatchObject({ configured: true, reachable: true, statusCode: 200 });
+    expect(monSources.find((s) => s.source === 'unsplash')).toMatchObject({ configured: false, reachable: false });
+
+    // 3. 3-tier rate limits configurable in Admin
+    const rlSave = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { settings: { apiRatePerMinute: 2, apiRatePerHour: 10, apiRatePerDay: 20 } }
+    });
+    expect(rlSave.statusCode).toBe(200);
+
+    const r1 = await app.inject({ method: 'GET', url: '/api/daily?info=true', remoteAddress: '203.0.113.5' });
+    const r2 = await app.inject({ method: 'GET', url: '/api/daily?info=true', remoteAddress: '203.0.113.5' });
+    const r3 = await app.inject({ method: 'GET', url: '/api/daily?info=true', remoteAddress: '203.0.113.5' });
+    expect(r1.statusCode).toBe(200);
+    expect(r2.statusCode).toBe(200);
+    expect(r3.statusCode).toBe(429);
+    expect(JSON.parse(r3.body)).toMatchObject({ error: 'rate_limited', window: 'minute', limit: 2 });
+
+    await app.close();
+    fetchMock.mockRestore();
+  });
 });

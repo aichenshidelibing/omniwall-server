@@ -267,6 +267,7 @@ IMAGE_RECENT_TTL_SECONDS=${IMAGE_RECENT_TTL_SECONDS}
 # CAPTCHA
 CAPTCHA_PROVIDER=${CAPTCHA_PROVIDER}
 CAP_SERVER_URL=${CAP_SERVER_URL}
+CAP_SITE_KEY=${CAP_SITE_KEY}
 CAP_SECRET=${CAP_SECRET}
 TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY}
 TURNSTILE_SECRET=${TURNSTILE_SECRET}
@@ -429,12 +430,14 @@ do_docker_install() {
   CAPTCHA_PROVIDER="$(prompt_val "CAPTCHA 验证（none / cap / turnstile）" "$(read_env CAPTCHA_PROVIDER || echo none)")"
   CAPTCHA_PROVIDER="${CAPTCHA_PROVIDER,,}"
   CAP_SERVER_URL=""
+  CAP_SITE_KEY=""
   CAP_SECRET=""
   TURNSTILE_SITE_KEY=""
   TURNSTILE_SECRET=""
   if [[ "$CAPTCHA_PROVIDER" == "cap" ]]; then
-    CAP_SERVER_URL="$(prompt_val "CAP 服务 URL" "$(read_env CAP_SERVER_URL)")"
-    CAP_SECRET="$(prompt_secret_optional "CAP Secret" "$(read_env CAP_SECRET)")"
+    CAP_SERVER_URL="$(prompt_val "CAP 服务地址 URL (例如 https://cap.example.com)" "$(read_env CAP_SERVER_URL)")"
+    CAP_SITE_KEY="$(prompt_val "CAP Site Key（站点密钥）" "$(read_env CAP_SITE_KEY)")"
+    CAP_SECRET="$(prompt_secret_optional "CAP Secret Key（服务端密钥）" "$(read_env CAP_SECRET)")"
   elif [[ "$CAPTCHA_PROVIDER" == "turnstile" ]]; then
     TURNSTILE_SITE_KEY="$(prompt_val "Cloudflare Turnstile Site Key（站点密钥）" "$(read_env TURNSTILE_SITE_KEY)")"
     TURNSTILE_SECRET="$(prompt_secret_optional "Cloudflare Turnstile Secret Key（服务端密钥）" "$(read_env TURNSTILE_SECRET)")"
@@ -579,6 +582,7 @@ do_node_install() {
   IMAGE_RECENT_TTL_SECONDS=300
   CAPTCHA_PROVIDER="none"
   CAP_SERVER_URL=""
+  CAP_SITE_KEY=""
   CAP_SECRET=""
   TURNSTILE_SITE_KEY=""
   TURNSTILE_SECRET=""

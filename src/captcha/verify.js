@@ -45,8 +45,14 @@ export function createNoneVerifier() {
 export function createTurnstileVerifier({ secret, siteverifyUrl = 'https://challenges.cloudflare.com/turnstile/v0/siteverify', ...options } = {}) {
   if (!secret) throw new Error('TURNSTILE_SECRET is required to create a Turnstile verifier');
   return createHttpVerifier({
-    ...options, name: 'Turnstile', url: siteverifyUrl,
-    request: (token, context) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams({ secret, response: token, ...(context.ip ? { remoteip: context.ip } : {}) }) })
+    ...options,
+    name: 'Turnstile',
+    url: siteverifyUrl,
+    request: (token, context) => ({
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({ secret, response: token, ...(context.ip ? { remoteip: context.ip } : {}) })
+    })
   });
 }
 
@@ -54,12 +60,45 @@ export function createCaptchaVerifier(config = {}) {
   const provider = String(config.provider || 'none').toLowerCase();
   if (provider === 'none') return createNoneVerifier();
   if (provider === 'cap') {
+    const base = String(config.serverUrl || '').trim().replace(/\/$/, '');
+    if (!base) throw new Error('CAP server URL is required');
+    const siteKey = String(config.siteKey || config.capSiteKey || '').trim().replace(/^\/|\/$/g, '');
+    const secret = String(config.secret || config.capSecret || '').trim();
+    // Standard tiagozip/cap Standalone mode: POST <serverUrl>/<siteKey>/siteverify { secret, response }
+    if (siteKey) {
+      if (!secret) throw new Error('CAP secret key is required');
+      return createHttpVerifier({
+        name: 'CAP',
+        url: `${base}/${encodeURIComponent(siteKey)}/siteverify`,
+        timeoutMs: config.timeoutMs,
+        fetchImpl: config.fetchImpl,
+        request: (token) => ({
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ secret, response: token })
+        })
+      });
+    }
+    // Legacy custom verify endpoint compatibility
     return createHttpVerifier({
-      name: 'CAP', url: `${String(config.serverUrl).replace(/\/$/, '')}/${String(config.verifyPath || '/verify').replace(/^\//, '')}`,
-      timeoutMs: config.timeoutMs, fetchImpl: config.fetchImpl,
-      request: (token, context) => ({ method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', ...(config.secret ? { 'x-cap-secret': config.secret } : {}) }, body: JSON.stringify({ token, ...context }) })
+      name: 'CAP',
+      url: `${base}/${String(config.verifyPath || '/verify').replace(/^\//, '')}`,
+      timeoutMs: config.timeoutMs,
+      fetchImpl: config.fetchImpl,
+      request: (token, context) => ({
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...(secret ? { 'x-cap-secret': secret } : {}) },
+        body: JSON.stringify({ token, ...context })
+      })
     });
   }
-  if (provider === 'turnstile') return createTurnstileVerifier({ secret: config.secret || config.turnstileSecret, siteverifyUrl: config.siteverifyUrl || config.turnstileSiteverifyUrl, timeoutMs: config.timeoutMs, fetchImpl: config.fetchImpl });
+  if (provider === 'turnstile') {
+    return createTurnstileVerifier({
+      secret: config.secret || config.turnstileSecret,
+      siteverifyUrl: config.siteverifyUrl || config.turnstileSiteverifyUrl,
+      timeoutMs: config.timeoutMs,
+      fetchImpl: config.fetchImpl
+    });
+  }
   throw new Error(`Unsupported captcha provider: ${provider}`);
 }
