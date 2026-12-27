@@ -613,6 +613,24 @@ html[data-theme="dark"] .ambient-wall.loaded { opacity: 0.42; }
 .badge-err { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .captcha-host { min-height: 54px; display: flex; align-items: center; }
 
+/* Liquid Glass Modal for Admin Action Verification */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 23, 42, 0.38);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: toastIn 0.22s var(--spring);
+}
+.modal-card {
+  width: 100%;
+  max-width: 420px;
+}
+
 /* Enhanced Feedback Center (User & Admin) */
 .fb-layout {
   display: grid;

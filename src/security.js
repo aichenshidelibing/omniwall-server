@@ -64,7 +64,7 @@ export function registerSecurity(app, { db, config = {} }) {
       if (crossOrigin && allowed.length) return reply.code(403).send({ error: 'origin_not_allowed' });
       if (origin) reply.header('Access-Control-Allow-Origin', origin).header('Vary', 'Origin');
       reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS')
-        .header('Access-Control-Allow-Headers', 'content-type,authorization,x-api-key,x-csrf-token')
+        .header('Access-Control-Allow-Headers', 'content-type,authorization,x-api-key,x-csrf-token,x-captcha-token')
         .header('Access-Control-Max-Age', '600');
       return reply.code(204).send();
     }

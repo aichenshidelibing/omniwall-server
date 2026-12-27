@@ -214,6 +214,7 @@ describe('comprehensive bugfix regressions', () => {
     process.env.CAPTCHA_PROVIDER = 'none';
     delete process.env.TURNSTILE_SITE_KEY;
     delete process.env.TURNSTILE_SECRET;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } }));
 
     const app = buildApp({ config: { ...baseConfig }, db, logger: false });
     const { cookie, csrf } = await loginAdmin(app);
@@ -229,29 +230,30 @@ describe('comprehensive bugfix regressions', () => {
     const pub = await app.inject({ method: 'GET', url: '/api/public/config' });
     expect(pub.statusCode).toBe(200);
     const pubData = JSON.parse(pub.body);
-    expect(pubData).toMatchObject({ captchaProvider: 'turnstile', turnstileSiteKey: '0x4SITEKEY' });
+    expect(pubData).toMatchObject({ captchaProvider: 'turnstile', captchaEnabled: true, turnstileSiteKey: '0x4SITEKEY' });
     expect(pubData.turnstileSecret).toBeUndefined();
 
-    // Preserving notification secrets on partial visual update + deleting channel
+    // Preserving notification secrets on partial visual update + deleting channel (with CAPTCHA token since Turnstile is now active)
     await app.inject({
       method: 'PUT',
       url: '/api/admin/notifications/telegram',
-      headers: { cookie, 'x-csrf-token': csrf },
+      headers: { cookie, 'x-csrf-token': csrf, 'x-captcha-token': 'valid-ts-token' },
       payload: { config: { token: 'bot-secret-123', chatId: '111' }, enabled: true }
     });
     await app.inject({
       method: 'PUT',
       url: '/api/admin/notifications/telegram',
-      headers: { cookie, 'x-csrf-token': csrf },
+      headers: { cookie, 'x-csrf-token': csrf, 'x-captcha-token': 'valid-ts-token' },
       payload: { config: { token: '', chatId: '222' }, enabled: true }
     });
     const list = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/notifications', headers: { cookie } })).body).notifications;
     expect(list.find((n) => n.provider === 'telegram').config).toEqual({ token: '[REDACTED]', chatId: '222' });
 
-    const del = await app.inject({ method: 'DELETE', url: '/api/admin/notifications/telegram', headers: { cookie, 'x-csrf-token': csrf } });
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/notifications/telegram', headers: { cookie, 'x-csrf-token': csrf, 'x-captcha-token': 'valid-ts-token' } });
     expect(del.statusCode).toBe(200);
 
     await app.close();
+    fetchMock.mockRestore();
     if (prev.p !== undefined) process.env.CAPTCHA_PROVIDER = prev.p;
     if (prev.sk !== undefined) process.env.TURNSTILE_SITE_KEY = prev.sk;
     if (prev.sec !== undefined) process.env.TURNSTILE_SECRET = prev.sec;
@@ -359,14 +361,81 @@ describe('comprehensive bugfix regressions', () => {
     expect(monSources.find((s) => s.source === 'bing')).toMatchObject({ configured: true, reachable: true, statusCode: 200 });
     expect(monSources.find((s) => s.source === 'unsplash')).toMatchObject({ configured: false, reachable: false });
 
-    // 3. 3-tier rate limits configurable in Admin
-    const rlSave = await app.inject({
+    // 3. 3-tier rate limits configurable in Admin (requires CAPTCHA when enabled)
+    const rlBlocked = await app.inject({
       method: 'PUT',
       url: '/api/admin/settings',
       headers: { cookie, 'x-csrf-token': csrf },
       payload: { settings: { apiRatePerMinute: 2, apiRatePerHour: 10, apiRatePerDay: 20 } }
     });
+    expect(rlBlocked.statusCode).toBe(403);
+    expect(JSON.parse(rlBlocked.body)).toMatchObject({ error: 'captcha_required', captchaRequired: true });
+
+    const rlSave = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { cookie, 'x-csrf-token': csrf, 'x-captcha-token': 'tok-ok' },
+      payload: { settings: { apiRatePerMinute: 2, apiRatePerHour: 10, apiRatePerDay: 20 } }
+    });
     expect(rlSave.statusCode).toBe(200);
+
+    // 4. Builder test requires CAPTCHA when enabled
+    const bBlocked = await app.inject({
+      method: 'POST',
+      url: '/api/builder/test',
+      remoteAddress: '203.0.113.11',
+      payload: { endpoint: '/api/daily' }
+    });
+    expect(bBlocked.statusCode).toBe(403);
+    const bAllowed = await app.inject({
+      method: 'POST',
+      url: '/api/builder/test',
+      remoteAddress: '203.0.113.11',
+      headers: { 'x-captcha-token': 'tok-ok' },
+      payload: { endpoint: '/api/daily' }
+    });
+    expect(bAllowed.statusCode).toBe(200);
+
+    // 5. Admin login requires CAPTCHA when enabled
+    const loginBlocked = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      payload: { username: baseConfig.adminUsername, password: baseConfig.adminPassword }
+    });
+    expect(loginBlocked.statusCode).toBe(403);
+    const loginAllowed = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      headers: { 'x-captcha-token': 'tok-ok' },
+      payload: { username: baseConfig.adminUsername, password: baseConfig.adminPassword }
+    });
+    expect(loginAllowed.statusCode).toBe(200);
+
+    // 6. CRITICAL ANTI-LOCKOUT: Editing/disabling CAPTCHA settings NEVER requires CAPTCHA even when enabled!
+    const nonCapBlocked = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/config',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { pixabayApiKey: 'pb-123' } }
+    });
+    expect(nonCapBlocked.statusCode).toBe(403);
+
+    const disableCapNoToken = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/config',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { captchaProvider: 'none' } }
+    });
+    expect(disableCapNoToken.statusCode).toBe(200);
+
+    // After disabling CAPTCHA, settings & login work without token again
+    const loginAfterDisable = await app.inject({
+      method: 'POST',
+      url: '/api/admin/login',
+      remoteAddress: '203.0.113.9',
+      payload: { username: baseConfig.adminUsername, password: baseConfig.adminPassword }
+    });
+    expect(loginAfterDisable.statusCode).toBe(200);
 
     const r1 = await app.inject({ method: 'GET', url: '/api/daily?info=true', remoteAddress: '203.0.113.5' });
     const r2 = await app.inject({ method: 'GET', url: '/api/daily?info=true', remoteAddress: '203.0.113.5' });

@@ -85,7 +85,7 @@ export function registerNotificationRoutes(app, { config = {}, db } = {}) {
     return { notifications: Array.from(dbMap.values()) };
   });
 
-  app.put('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => {
+  app.put('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf, app.adminRequireCaptcha] }, async (request, reply) => {
     const provider = String(request.params.provider || '').toLowerCase();
     if (!ALLOWED_PROVIDERS.has(provider)) {
       return reply.code(400).send({ error: 'unsupported_provider' });
@@ -108,7 +108,7 @@ export function registerNotificationRoutes(app, { config = {}, db } = {}) {
     return { ok: true };
   });
 
-  app.delete('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => {
+  app.delete('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf, app.adminRequireCaptcha] }, async (request, reply) => {
     const provider = String(request.params.provider || '').toLowerCase();
     if (!ALLOWED_PROVIDERS.has(provider)) {
       return reply.code(400).send({ error: 'unsupported_provider' });

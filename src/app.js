@@ -109,6 +109,44 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     verify(token, context) { return activeVerifier.verify(token, context); }
   });
   app.decorate('capVerifier', app.captchaVerifier);
+  const isCaptchaInteractiveReady = () => {
+    const p = String(runtimeConfig.captchaProvider || 'none').toLowerCase();
+    if (p === 'turnstile') return Boolean(runtimeConfig.turnstileSiteKey && runtimeConfig.turnstileSecret);
+    if (p === 'cap') return Boolean(runtimeConfig.capServerUrl && runtimeConfig.capSiteKey && runtimeConfig.capSecret);
+    return false;
+  };
+
+  const extractCaptchaToken = (request) => {
+    const hdr = request.headers['x-captcha-token'];
+    if (typeof hdr === 'string' && hdr.trim()) return hdr.trim().slice(0, 4096);
+    const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
+    const raw = body['cf-turnstile-response'] || body.turnstileToken || body['cap-token'] || body.capToken || body.captchaToken || '';
+    return typeof raw === 'string' ? raw.trim().slice(0, 4096) : '';
+  };
+
+  const verifyCaptchaIfEnabled = async (request, reply, action = 'action') => {
+    if (!isCaptchaInteractiveReady()) return true;
+    const token = extractCaptchaToken(request);
+    if (!token) {
+      reply.code(403).send({ ok: false, error: 'captcha_required', captchaRequired: true });
+      return false;
+    }
+    try {
+      const verification = await app.captchaVerifier.verify(token, { ip: request.ip || 'unknown', action });
+      if (!verification?.success) {
+        reply.code(403).send({ ok: false, error: 'captcha_failed', captchaRequired: true });
+        return false;
+      }
+      return true;
+    } catch (error) {
+      request.log.warn({ err: error, action }, 'captcha verification failed');
+      reply.code(503).send({ ok: false, error: 'captcha_unavailable', captchaRequired: true });
+      return false;
+    }
+  };
+
+  app.decorate('isCaptchaInteractiveReady', isCaptchaInteractiveReady);
+  app.decorate('verifyCaptchaIfEnabled', verifyCaptchaIfEnabled);
   app.decorate('reloadRuntimeConfig', () => {
     syncAdminConfig();
     activeVerifier = buildVerifier();
@@ -212,6 +250,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       siteLogoUrl,
       siteLogoSource,
       captchaProvider: runtimeConfig.captchaProvider || 'none',
+      captchaEnabled: isCaptchaInteractiveReady(),
       turnstileSiteKey: runtimeConfig.captchaProvider === 'turnstile' ? (runtimeConfig.turnstileSiteKey || '') : '',
       capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : '',
       capSiteKey: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capSiteKey || '') : '',

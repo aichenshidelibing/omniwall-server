@@ -6,6 +6,15 @@ import { ADMIN_CONFIG_FIELDS } from '../db/repositories/admin-config.js';
 
 const MAX_LOGO_BYTES = 512 * 1024;
 const ALLOWED_LOGO_MIMES = new Set(['image/png', 'image/jpeg', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/webp', 'image/svg+xml']);
+const CAPTCHA_CONFIG_KEYS = new Set([
+  'captchaProvider',
+  'turnstileSiteKey',
+  'turnstileSecret',
+  'capServerUrl',
+  'capSiteKey',
+  'capVerifyPath',
+  'capSecret'
+]);
 
 function validateLogoPayload(mime, buffer) {
   if (!ALLOWED_LOGO_MIMES.has(mime)) return false;
@@ -172,12 +181,20 @@ export function registerAdminRoutes(app, { db, config }) {
   app.decorate('adminRequireSession', requireSession);
   app.decorate('adminRequireCsrf', requireCsrf);
 
+  const requireCaptcha = async (request, reply) => {
+    const ok = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'admin_config') : true);
+    if (!ok) return reply;
+  };
+  app.decorate('adminRequireCaptcha', requireCaptcha);
+
   app.post('/api/admin/login', async (request, reply) => {
     const body = jsonBody(request);
     const ipHash = hashIp(ip(request), config.ipHashSalt || '');
     if (!security.allowRate(`login:${ipHash}`, Number(config.loginRateMax || 5), Number(config.loginRateWindowSeconds || 300))) {
       return reply.code(429).send({ error: 'rate_limited' });
     }
+    const captchaOk = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'admin_login') : true);
+    if (!captchaOk) return;
     const username = config.adminUsername;
     const password = config.adminPassword;
     const valid = Boolean(username && password)
@@ -247,7 +264,7 @@ export function registerAdminRoutes(app, { db, config }) {
     };
   });
 
-  app.post('/api/admin/entrypoint/rotate', { preHandler: [requireSession, requireCsrf] }, async () => {
+  app.post('/api/admin/entrypoint/rotate', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async () => {
     const next = app.adminEntrypoint.rotate();
     return { path: `/admin/${next.path_token}`, available: true, expiresAt: next.expires_at };
   });
@@ -258,6 +275,13 @@ export function registerAdminRoutes(app, { db, config }) {
     const values = jsonBody(request).config;
     if (!values || typeof values !== 'object' || Array.isArray(values)) {
       return reply.code(400).send({ error: 'config_object_required' });
+    }
+    const keys = Object.keys(values);
+    // CRITICAL anti-lockout rule: editing CAPTCHA settings itself NEVER requires CAPTCHA verification!
+    const touchesNonCaptcha = keys.some((k) => !CAPTCHA_CONFIG_KEYS.has(k));
+    if (touchesNonCaptcha) {
+      const captchaOk = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'admin_config') : true);
+      if (!captchaOk) return;
     }
     for (const [key, value] of Object.entries(values)) {
       const field = ADMIN_CONFIG_FIELDS[key];
@@ -280,7 +304,7 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true, config: app.adminConfig.metadata() };
   });
 
-  app.put('/api/admin/settings', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.put('/api/admin/settings', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const settings = jsonBody(request).settings;
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
       return reply.code(400).send({ error: 'settings_object_required' });
@@ -356,7 +380,7 @@ export function registerAdminRoutes(app, { db, config }) {
       .map((r) => ({ ...r, scopes: parseJson(r.scopes, []), unlimited: Boolean(r.unlimited) }))
   }));
 
-  app.post('/api/admin/api-keys', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.post('/api/admin/api-keys', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const body = jsonBody(request);
     const name = String(body.name || '').trim();
     if (!name || name.length > 100) return reply.code(400).send({ error: 'invalid_name' });
@@ -377,7 +401,7 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true, id: result.lastInsertRowid, key };
   });
 
-  app.patch('/api/admin/api-keys/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.patch('/api/admin/api-keys/:id', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const body = jsonBody(request);
     const fields = [];
     const values = [];
@@ -398,7 +422,7 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true };
   });
 
-  app.delete('/api/admin/api-keys/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.delete('/api/admin/api-keys/:id', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const r = db.prepare('DELETE FROM api_keys WHERE id=?').run(Number(request.params.id));
     if (!r.changes) return reply.code(404).send({ error: 'api_key_not_found' });
     return { ok: true };
@@ -409,7 +433,7 @@ export function registerAdminRoutes(app, { db, config }) {
     presets: db.prepare('SELECT * FROM presets ORDER BY name').all().map((r) => ({ ...r, config: parseJson(r.config, {}) }))
   }));
 
-  app.post('/api/admin/presets', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.post('/api/admin/presets', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const b = jsonBody(request);
     const name = String(b.name || '').trim().slice(0, 100);
     if (!name) return reply.code(400).send({ error: 'name_required' });
@@ -422,7 +446,7 @@ export function registerAdminRoutes(app, { db, config }) {
     }
   });
 
-  app.put('/api/admin/presets/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.put('/api/admin/presets/:id', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const b = jsonBody(request);
     const name = String(b.name || '').trim().slice(0, 100);
     if (!name) return reply.code(400).send({ error: 'name_required' });
@@ -436,7 +460,7 @@ export function registerAdminRoutes(app, { db, config }) {
     }
   });
 
-  app.delete('/api/admin/presets/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.delete('/api/admin/presets/:id', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const r = db.prepare('DELETE FROM presets WHERE id=?').run(Number(request.params.id));
     if (!r.changes) return reply.code(404).send({ error: 'preset_not_found' });
     return { ok: true };
@@ -476,14 +500,14 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true, sources: monitorCache };
   });
 
-  app.post('/api/admin/cache/clear', { preHandler: [requireSession, requireCsrf] }, async () => {
+  app.post('/api/admin/cache/clear', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async () => {
     const tables = ['image_cache', 'image_cache_pool', 'recent_images', 'daily_images'];
     let cleared = 0;
     for (const t of tables) cleared += db.prepare(`DELETE FROM ${t}`).run().changes;
     return { ok: true, cleared };
   });
 
-  app.post('/api/admin/logo', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.post('/api/admin/logo', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const body = jsonBody(request);
     let mime = String(body.mime || '').trim().toLowerCase();
     let b64 = String(body.data || '').trim();
@@ -513,13 +537,13 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true, logoUrl: `/api/public/logo?v=${updatedAt}`, mime };
   });
 
-  app.delete('/api/admin/logo', { preHandler: [requireSession, requireCsrf] }, async () => {
+  app.delete('/api/admin/logo', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async () => {
     db.prepare("DELETE FROM settings WHERE key IN ('admin.siteLogo', 'siteFavicon')").run();
     app.reloadRuntimeConfig?.();
     return { ok: true };
   });
 
-  app.post('/api/admin/totp/setup', { preHandler: [requireSession, requireCsrf] }, async (request) => {
+  app.post('/api/admin/totp/setup', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request) => {
     const secret = base32Encode(randomBytes(20));
     db.prepare('INSERT INTO totp_secrets(username,secret,enabled) VALUES(?,?,0) ON CONFLICT(username) DO UPDATE SET secret=excluded.secret,enabled=0')
       .run(request.adminSession.username, secret);
@@ -530,7 +554,7 @@ export function registerAdminRoutes(app, { db, config }) {
     return { secret, otpauth, qrDataUrl };
   });
 
-  app.post('/api/admin/totp/verify', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+  app.post('/api/admin/totp/verify', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const row = db.prepare('SELECT * FROM totp_secrets WHERE username=?').get(request.adminSession.username);
     const code = String(jsonBody(request).code || '');
     if (!row || !verifyTotpCode(row.secret, code)) {
@@ -540,7 +564,7 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true };
   });
 
-  app.delete('/api/admin/totp', { preHandler: [requireSession, requireCsrf] }, async (request) => {
+  app.delete('/api/admin/totp', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request) => {
     db.prepare('DELETE FROM totp_secrets WHERE username=?').run(request.adminSession.username);
     return { ok: true };
   });

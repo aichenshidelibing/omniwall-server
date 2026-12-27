@@ -28,6 +28,7 @@
       siteLogoUrl: '',
       siteLogoSource: 'default',
       captchaProvider: 'none',
+      captchaEnabled: false,
       turnstileSiteKey: '',
       capServerUrl: '',
       capSiteKey: '',
@@ -157,12 +158,106 @@
     return { ok: r.ok, status: r.status, data };
   }
 
+  function isCaptchaEnabledUi() {
+    const p = String(store.pub.captchaProvider || 'none').toLowerCase();
+    if (!store.pub.captchaEnabled) return false;
+    if (p === 'turnstile') return Boolean(store.pub.turnstileSiteKey);
+    if (p === 'cap') return Boolean(store.pub.capServerUrl && store.pub.capSiteKey);
+    return false;
+  }
+
+  function mountCaptchaWidget(hostEl, { onToken, onClear } = {}) {
+    if (!hostEl || !isCaptchaEnabledUi()) return { getToken: () => '', reset: () => {} };
+    const mode = String(store.pub.captchaProvider || 'none').toLowerCase();
+    let token = '';
+    let tsWidgetId = null;
+
+    if (mode === 'turnstile') {
+      const siteKey = store.pub.turnstileSiteKey;
+      hostEl.innerHTML = '';
+      loadTurnstileScript().then(() => {
+        if (window.turnstile && hostEl.isConnected) {
+          tsWidgetId = window.turnstile.render(hostEl, {
+            sitekey: siteKey,
+            theme: store.theme,
+            callback: (tk) => { token = tk; onToken?.(tk); },
+            'expired-callback': () => { token = ''; onClear?.(); }
+          });
+        }
+      });
+      return {
+        getToken: () => token,
+        reset: () => {
+          token = '';
+          if (tsWidgetId !== null && window.turnstile) window.turnstile.reset(tsWidgetId);
+        }
+      };
+    }
+
+    if (mode === 'cap') {
+      const base = String(store.pub.capServerUrl || '').replace(/\/$/, '');
+      const siteKey = String(store.pub.capSiteKey || '').trim();
+      hostEl.innerHTML = `<cap-widget data-cap-api-endpoint="${esc(`${base}/${encodeURIComponent(siteKey)}/`)}"></cap-widget>`;
+      const widget = hostEl.querySelector('cap-widget');
+      loadCapWidgetScript(base).then(() => {
+        if (widget && widget.isConnected) {
+          widget.addEventListener('solve', (ev) => {
+            token = ev?.detail?.token || '';
+            if (token) onToken?.(token);
+          });
+          widget.addEventListener('error', () => { token = ''; onClear?.(); });
+        }
+      });
+      return {
+        getToken: () => token || widget?.token || hostEl.querySelector('input[name="cap-token"]')?.value || '',
+        reset: () => { token = ''; widget?.reset?.(); }
+      };
+    }
+
+    return { getToken: () => '', reset: () => {} };
+  }
+
+  function promptCaptchaModal() {
+    if (!isCaptchaEnabledUi()) return Promise.resolve('');
+    return new Promise((resolve, reject) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-backdrop';
+      overlay.innerHTML = `
+        <div class="lg-panel modal-card stack">
+          <div>
+            <strong>${esc(t('admin.captcha.modalTitle'))}</strong>
+            <p class="section-sub mt-8">${esc(t('admin.captcha.modalDesc'))}</p>
+          </div>
+          <div class="captcha-host" id="modal-cap-host"></div>
+          <div class="row">
+            <button type="button" class="btn btn-glass btn-sm" id="modal-cap-cancel">${esc(t('admin.captcha.cancel'))}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const cleanup = () => overlay.remove();
+      const cancel = () => { cleanup(); reject(new Error(t('admin.captcha.cancelled'))); };
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) cancel(); });
+      overlay.querySelector('#modal-cap-cancel')?.addEventListener('click', cancel);
+      mountCaptchaWidget(overlay.querySelector('#modal-cap-host'), {
+        onToken: (tk) => {
+          setTimeout(() => { cleanup(); resolve(tk); }, 180);
+        }
+      });
+    });
+  }
+
   async function adminApi(path, opts = {}) {
     const method = opts.method || 'GET';
+    let captchaToken = opts.captchaToken || '';
+    if (opts.requireCaptcha && isCaptchaEnabledUi() && !captchaToken) {
+      captchaToken = await promptCaptchaModal();
+    }
     const headers = {
       Accept: 'application/json',
       ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(method !== 'GET' && store.admin.csrf ? { 'x-csrf-token': store.admin.csrf } : {})
+      ...(method !== 'GET' && store.admin.csrf ? { 'x-csrf-token': store.admin.csrf } : {}),
+      ...(captchaToken ? { 'x-captcha-token': captchaToken } : {})
     };
     const { ok, status, data } = await fetchJson(path, { ...opts, method, headers });
     if (status === 401) {
@@ -588,6 +683,12 @@
                 <button type="button" class="btn btn-primary btn-sm" id="b-test">${esc(t('builder.testBtn'))}</button>
               </div>
             </div>
+            ${isCaptchaEnabledUi() ? `
+              <div class="field">
+                <label>${esc(t('feedback.captcha'))} (${esc(store.pub.captchaProvider === 'turnstile' ? 'Cloudflare Turnstile' : 'CAP')})</label>
+                <div class="captcha-host" id="builder-cap-host"></div>
+              </div>
+            ` : ''}
             <div class="code-box" id="b-url-out"></div>
             <div class="segmented" id="b-snip-tabs">
               <button type="button" class="seg-btn ${st.snippetTab === 'curl' ? 'active' : ''}" data-snip="curl">cURL</button>
@@ -658,16 +759,36 @@
       $$('#b-snip-tabs .seg-btn').forEach((el) => el.classList.toggle('active', el.dataset.snip === st.snippetTab));
       sync();
     });
+    const builderCaptcha = mountCaptchaWidget($('#builder-cap-host'));
+
     $('#b-copy-url')?.addEventListener('click', () => copyText(makeUrl()));
     $('#b-copy-snip')?.addEventListener('click', () => copyText(makeSnippet()));
     $('#b-test')?.addEventListener('click', async () => {
+      const capTok = builderCaptcha.getToken();
+      if (isCaptchaEnabledUi() && !capTok) {
+        toast(t('feedback.captchaMissing'), 'err');
+        return;
+      }
       const btn = $('#b-test');
       if (btn) { btn.disabled = true; btn.textContent = t('builder.testing'); }
       try {
-        const headers = st.apiKey ? { 'X-API-Key': st.apiKey } : {};
-        const { data } = await fetchJson(makeUrl(true), { headers });
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(st.apiKey ? { 'X-API-Key': st.apiKey } : {}),
+          ...(capTok ? { 'x-captcha-token': capTok } : {})
+        };
+        const { ok, data } = await fetchJson('/api/builder/test', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            endpoint: st.endpoint,
+            query: st.query,
+            source: st.source,
+            orientation: st.orientation
+          })
+        });
         st.lastJson = JSON.stringify(data, null, 2);
-        st.lastImage = data.url || '';
+        st.lastImage = ok && data.url ? data.url : '';
         $('#b-res-panel')?.classList.remove('hidden');
         const imgBox = $('#b-res-img');
         if (imgBox) {
@@ -676,7 +797,9 @@
         }
         const jb = $('#b-res-json');
         if (jb) jb.textContent = st.lastJson;
+        if (!ok) toast(data.error || 'Request failed', 'err');
       } finally {
+        builderCaptcha.reset();
         if (btn) { btn.disabled = false; btn.textContent = t('builder.testBtn'); }
       }
     });
@@ -1205,21 +1328,39 @@ Retry-After: 42
               <label for="ad-totp">${esc(t('admin.totpCode'))}</label>
               <input class="input" id="ad-totp" name="totpCode" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
             </div>
+            ${isCaptchaEnabledUi() ? `
+              <div class="field">
+                <label>${esc(t('feedback.captcha'))} (${esc(store.pub.captchaProvider === 'turnstile' ? 'Cloudflare Turnstile' : 'CAP')})</label>
+                <div class="captcha-host" id="login-cap-host"></div>
+              </div>
+            ` : ''}
             <button type="submit" class="btn btn-primary">${esc(t('admin.signIn'))}</button>
           </form>
         </div>
       `;
 
+      const loginCaptcha = mountCaptchaWidget($('#login-cap-host'));
+
       $('#admin-login-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         try {
+          const capTok = loginCaptcha.getToken();
+          if (isCaptchaEnabledUi() && !capTok) {
+            toast(t('feedback.captchaMissing'), 'err');
+            return;
+          }
           const payload = Object.fromEntries(new FormData(e.target));
           const { ok, data } = await fetchJson('/api/admin/login', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              ...(capTok ? { 'x-captcha-token': capTok } : {})
+            },
             body: JSON.stringify(payload)
           });
           if (!ok) {
+            loginCaptcha.reset();
             if (data.totpRequired) {
               store.admin.needTotp = true;
               $('#ad-totp-wrap')?.classList.remove('hidden');
@@ -1239,6 +1380,7 @@ Retry-After: 42
           toast(t('admin.signedIn'), 'ok');
           renderAdmin();
         } catch (err) {
+          loginCaptcha.reset();
           toast(err.message, 'err');
         }
       });
@@ -1415,7 +1557,7 @@ Retry-After: 42
         $('#ep-copy')?.addEventListener('click', () => currentEp && copyText(currentEp));
         $('#ep-rotate')?.addEventListener('click', async () => {
           try {
-            const next = await adminApi('/api/admin/entrypoint/rotate', { method: 'POST' });
+            const next = await adminApi('/api/admin/entrypoint/rotate', { method: 'POST', requireCaptcha: true });
             currentEp = `${location.origin}${next.path}`;
             const box = $('#ep-box');
             if (box) box.textContent = currentEp;
@@ -1427,7 +1569,7 @@ Retry-After: 42
         });
         $('#ov-clear')?.addEventListener('click', async () => {
           try {
-            const res = await adminApi('/api/admin/cache/clear', { method: 'POST' });
+            const res = await adminApi('/api/admin/cache/clear', { method: 'POST', requireCaptcha: true });
             toast(`${t('admin.cacheCleared')}${res.cleared}`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
         });
@@ -1491,7 +1633,7 @@ Retry-After: 42
                 if (k === 'bingApiUrl' || val) payload[k] = val;
               }
               if (!Object.keys(payload).length) { toast(t('admin.saved'), 'ok'); return; }
-              await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config: payload }) });
+              await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config: payload }), requireCaptcha: true });
               toast(t('admin.saved'), 'ok');
               loadAdminTab('providers');
             } catch (err) { toast(err.message, 'err'); }
@@ -1540,6 +1682,7 @@ Retry-After: 42
                 <h2 class="section-title">${esc(t('admin.captchaTitle'))}</h2>
                 <p class="section-sub">${esc(t('admin.captchaDesc'))}</p>
               </div>
+              <div class="callout">${esc(t('admin.captcha.exemptHint'))}</div>
 
               <div class="stack">
                 <div class="segmented" id="cap-seg">
@@ -1740,7 +1883,8 @@ Retry-After: 42
               }
               await adminApi(`/api/admin/notifications/${active.id}`, {
                 method: 'PUT',
-                body: JSON.stringify({ config: payload, enabled: Boolean(f.get('enabled')) })
+                body: JSON.stringify({ config: payload, enabled: Boolean(f.get('enabled')) }),
+                requireCaptcha: true
               });
               toast(t('admin.saved'), 'ok');
               loadAdminTab('notifications');
@@ -1759,7 +1903,7 @@ Retry-After: 42
 
           $('#ch-del')?.addEventListener('click', async () => {
             try {
-              await adminApi(`/api/admin/notifications/${active.id}`, { method: 'DELETE' });
+              await adminApi(`/api/admin/notifications/${active.id}`, { method: 'DELETE', requireCaptcha: true });
               toast(t('admin.notify.deleted'), 'ok');
               loadAdminTab('notifications');
             } catch (err) { toast(err.message, 'err'); }
@@ -1824,7 +1968,8 @@ Retry-After: 42
             const rl = String(f.get('rateLimit') || '').trim();
             const res = await adminApi('/api/admin/api-keys', {
               method: 'POST',
-              body: JSON.stringify({ name: String(f.get('name')).trim(), unlimited: Boolean(f.get('unlimited')), rateLimit: rl ? Number(rl) : null })
+              body: JSON.stringify({ name: String(f.get('name')).trim(), unlimited: Boolean(f.get('unlimited')), rateLimit: rl ? Number(rl) : null }),
+              requireCaptcha: true
             });
             store.admin.createdKey = res.key || '';
             toast(t('admin.saved'), 'ok');
@@ -1835,12 +1980,12 @@ Retry-After: 42
           try {
             const tog = e.target.closest('[data-toggle-key]');
             if (tog) {
-              await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, { method: 'PATCH', body: JSON.stringify({ enabled: tog.dataset.next === '1' }) });
+              await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, { method: 'PATCH', body: JSON.stringify({ enabled: tog.dataset.next === '1' }), requireCaptcha: true });
               loadAdminTab('keys');
             }
             const del = e.target.closest('[data-del-key]');
             if (del) {
-              await adminApi(`/api/admin/api-keys/${del.dataset.delKey}`, { method: 'DELETE' });
+              await adminApi(`/api/admin/api-keys/${del.dataset.delKey}`, { method: 'DELETE', requireCaptcha: true });
               loadAdminTab('keys');
             }
           } catch (err) { toast(err.message, 'err'); }
@@ -1911,7 +2056,7 @@ Retry-After: 42
             if (q) cfg.query = q;
             if (src && src !== 'random') cfg.source = src;
             if (ori) cfg.orientation = ori;
-            await adminApi('/api/admin/presets', { method: 'POST', body: JSON.stringify({ name: String(f.get('name')).trim(), config: cfg }) });
+            await adminApi('/api/admin/presets', { method: 'POST', body: JSON.stringify({ name: String(f.get('name')).trim(), config: cfg }), requireCaptcha: true });
             toast(t('admin.saved'), 'ok');
             loadAdminTab('presets');
           } catch (err) { toast(err.message, 'err'); }
@@ -1922,7 +2067,7 @@ Retry-After: 42
           const del = e.target.closest('[data-del-preset]');
           if (del) {
             try {
-              await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE' });
+              await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE', requireCaptcha: true });
               loadAdminTab('presets');
             } catch (err) { toast(err.message, 'err'); }
           }
@@ -2238,7 +2383,7 @@ Retry-After: 42
           const reader = new FileReader();
           reader.onload = async () => {
             try {
-              await adminApi('/api/admin/logo', { method: 'POST', body: JSON.stringify({ dataUrl: String(reader.result || '') }) });
+              await adminApi('/api/admin/logo', { method: 'POST', body: JSON.stringify({ dataUrl: String(reader.result || '') }), requireCaptcha: true });
               await refreshPublicConfig();
               toast(t('admin.logoUploaded'), 'ok');
               loadAdminTab('system');
@@ -2249,7 +2394,7 @@ Retry-After: 42
 
         $('#logo-reset-btn')?.addEventListener('click', async () => {
           try {
-            await adminApi('/api/admin/logo', { method: 'DELETE' });
+            await adminApi('/api/admin/logo', { method: 'DELETE', requireCaptcha: true });
             await refreshPublicConfig();
             toast(t('admin.logoResetDone'), 'ok');
             loadAdminTab('system');
@@ -2286,7 +2431,7 @@ Retry-After: 42
               imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300),
               adminPathDurationSeconds: Number(f.get('adminPathDurationSeconds') || 86400)
             };
-            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }) });
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }), requireCaptcha: true });
             await refreshPublicConfig();
             toast(t('admin.saved'), 'ok');
             loadAdminTab('system');
@@ -2297,7 +2442,7 @@ Retry-After: 42
           try {
             let parsed;
             try { parsed = JSON.parse($('#adv-json-box')?.value || '{}'); } catch { toast(t('admin.invalidJson'), 'err'); return; }
-            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: parsed }) });
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: parsed }), requireCaptcha: true });
             await refreshPublicConfig();
             toast(t('admin.saved'), 'ok');
             loadAdminTab('system');
@@ -2307,7 +2452,7 @@ Retry-After: 42
         let latestTotp = { secret: '', otpauth: '' };
         $('#totp-gen')?.addEventListener('click', async () => {
           try {
-            const res = await adminApi('/api/admin/totp/setup', { method: 'POST' });
+            const res = await adminApi('/api/admin/totp/setup', { method: 'POST', requireCaptcha: true });
             latestTotp = { secret: res.secret || '', otpauth: res.otpauth || '' };
             const out = $('#totp-out');
             const qrImg = $('#totp-qr-img');
@@ -2321,7 +2466,7 @@ Retry-After: 42
         $('#totp-copy-uri')?.addEventListener('click', () => latestTotp.otpauth && copyText(latestTotp.otpauth));
         $('#totp-disable')?.addEventListener('click', async () => {
           try {
-            await adminApi('/api/admin/totp', { method: 'DELETE' });
+            await adminApi('/api/admin/totp', { method: 'DELETE', requireCaptcha: true });
             store.admin.totpEnabled = false;
             toast(t('admin.totpDisabled'), 'ok');
             loadAdminTab('system');
@@ -2331,7 +2476,7 @@ Retry-After: 42
           e.preventDefault();
           try {
             const code = String(new FormData(e.target).get('code') || '').trim();
-            await adminApi('/api/admin/totp/verify', { method: 'POST', body: JSON.stringify({ code }) });
+            await adminApi('/api/admin/totp/verify', { method: 'POST', body: JSON.stringify({ code }), requireCaptcha: true });
             store.admin.totpEnabled = true;
             toast(t('admin.totpEnabled'), 'ok');
             loadAdminTab('system');

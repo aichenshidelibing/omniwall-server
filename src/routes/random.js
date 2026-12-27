@@ -52,4 +52,30 @@ export async function registerRandomRoutes(app, { config, db }) {
   app.get('/random', (request, reply) => imageResponse(request, reply, { config, db }));
   app.get('/api/daily', (request, reply) => imageResponse(request, reply, { config, db, daily: true }));
   app.get('/api/bg', (request, reply) => imageResponse(request, reply, { config, db, internal: true }));
+
+  app.post('/api/builder/test', async (request, reply) => {
+    const passed = await (app.verifyCaptchaIfEnabled ? app.verifyCaptchaIfEnabled(request, reply, 'builder_test') : true);
+    if (!passed) return;
+    const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
+    const endpoint = body.endpoint === '/api/daily' ? '/api/daily' : '/api/random';
+    const daily = endpoint === '/api/daily';
+    const params = extractParams({
+      query: body.query,
+      source: body.source,
+      orientation: body.orientation,
+      preset: body.preset
+    }, request, db);
+    // Builder test always respects cache (never allows reload/noStore) to protect upstream free quotas
+    const result = await fetchRandomImage({
+      config: { ...config, logger: request.log },
+      db,
+      ...params,
+      reload: false,
+      noStore: false,
+      daily
+    });
+    reply.header('Cache-Control', 'no-store');
+    if (!result.ok) return reply.code(result.status || 503).send({ ok: false, error: result.error });
+    return { ...result.image, ok: true, ...(result.cached !== undefined ? { cached: result.cached } : {}) };
+  });
 }
