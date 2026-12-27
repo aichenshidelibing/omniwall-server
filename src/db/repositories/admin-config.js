@@ -43,15 +43,21 @@ export function createAdminConfigRepository(db, { env = process.env, encryptionR
   const get = (key) => {
     const field = ADMIN_CONFIG_FIELDS[key];
     if (!field) return null;
-    const envValue = env[field.env];
-    if (envValue !== undefined && envValue !== '') return { value: String(envValue), source: 'environment' };
+    // Database overrides saved in Admin Console take precedence over .env defaults
     let row;
     try {
       row = db.prepare('SELECT value FROM settings WHERE key = ?').get(`admin.${key}`);
     } catch {
       row = null;
     }
-    return row ? { value: decryptConfig(row.value, encryptionRoot), source: 'database' } : { value: '', source: 'unset' };
+    if (row) {
+      return { value: decryptConfig(row.value, encryptionRoot), source: 'database' };
+    }
+    const envValue = env[field.env];
+    if (envValue !== undefined && envValue !== '') {
+      return { value: String(envValue), source: 'environment' };
+    }
+    return { value: '', source: 'unset' };
   };
 
   return {
@@ -74,7 +80,7 @@ export function createAdminConfigRepository(db, { env = process.env, encryptionR
       const tx = db.transaction(() => {
         for (const [key, value] of Object.entries(values)) {
           const field = ADMIN_CONFIG_FIELDS[key];
-          if (!field || env[field.env]) continue;
+          if (!field) continue;
           if (value === '' && !field.secret) {
             remove.run(`admin.${key}`);
           } else if (value !== '') {

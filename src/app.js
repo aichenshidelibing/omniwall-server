@@ -43,10 +43,16 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   app.decorate('adminConfig', createAdminConfigRepository(db, { env: process.env, encryptionRoot: runtimeConfig.adminPassword }));
   const syncAdminConfig = () => {
     for (const [key, item] of Object.entries(app.adminConfig.metadata())) {
+      const current = app.adminConfig.get(key);
       if (item.source === 'database') {
-        const value = app.adminConfig.get(key).value;
-        if (value) runtimeConfig[key] = key === 'captchaProvider' ? value.toLowerCase() : value;
-      } else if (item.source === 'unset') {
+        runtimeConfig[key] = key === 'captchaProvider' ? String(current.value || 'none').toLowerCase() : current.value;
+      } else if (item.source === 'environment') {
+        if (config[key] !== undefined && config[key] !== '') {
+          runtimeConfig[key] = config[key];
+        } else {
+          runtimeConfig[key] = key === 'captchaProvider' ? String(current.value || 'none').toLowerCase() : current.value;
+        }
+      } else {
         if (key === 'captchaProvider') runtimeConfig.captchaProvider = config.captchaProvider || 'none';
         else if (key === 'turnstileSiteKey') runtimeConfig.turnstileSiteKey = config.turnstileSiteKey || '';
         else if (key === 'capServerUrl') runtimeConfig.capServerUrl = config.capServerUrl || '';

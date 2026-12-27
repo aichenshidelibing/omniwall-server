@@ -1054,7 +1054,6 @@ GET ${esc(base)}/healthz</div>
               ${cards.map((c) => {
                 const m = config[c.keyField] || {};
                 const um = c.urlField ? (config[c.urlField] || {}) : null;
-                const locked = m.source === 'environment';
                 return `
                   <form class="provider-card" data-prov-form="${c.id}">
                     <div class="provider-head">
@@ -1064,16 +1063,16 @@ GET ${esc(base)}/healthz</div>
                     <p class="provider-desc">${esc(c.desc)}</p>
                     <div class="field">
                       <label>${esc(m.label || 'API Key')}</label>
-                      <input class="input" name="${c.keyField}" type="password" autocomplete="off" ${locked ? 'disabled' : ''} placeholder="${esc(locked ? t('common.envLocked') : (m.configured ? t('admin.src.keepHint') : t('admin.src.enterKey')))}">
+                      <input class="input" name="${c.keyField}" type="password" autocomplete="off" placeholder="${esc(m.configured ? t('admin.src.keepHint') : t('admin.src.enterKey'))}">
                     </div>
                     ${c.urlField ? `
                       <div class="field">
                         <label>${esc(t('admin.src.bingUrlLabel'))}</label>
-                        <input class="input" name="${c.urlField}" type="url" value="${esc(um?.value || '')}" ${um?.source === 'environment' ? 'disabled' : ''} placeholder="https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=en-US">
+                        <input class="input" name="${c.urlField}" type="url" value="${esc(um?.value || '')}" placeholder="https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=en-US">
                       </div>
                     ` : ''}
                     <div class="row">
-                      <button type="submit" class="btn btn-primary btn-sm" ${locked && (!um || um.source === 'environment') ? 'disabled' : ''}>${esc(t('common.save'))}</button>
+                      <button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button>
                       <button type="button" class="btn btn-glass btn-sm" data-test-src="${c.id}">${esc(t('admin.testSource'))}</button>
                     </div>
                   </form>
@@ -1117,7 +1116,6 @@ GET ${esc(base)}/healthz</div>
         const { config } = await adminApi('/api/admin/config');
         let selected = (config.captchaProvider?.value || store.pub.captchaProvider || 'none').toLowerCase();
         if (!['none', 'turnstile', 'cap'].includes(selected)) selected = 'none';
-        const provLocked = config.captchaProvider?.source === 'environment';
 
         const drawCaptcha = () => {
           const tsSite = config.turnstileSiteKey || {};
@@ -1135,11 +1133,10 @@ GET ${esc(base)}/healthz</div>
 
               <div class="stack">
                 <div class="segmented" id="cap-seg">
-                  <button type="button" class="seg-btn ${selected === 'none' ? 'active' : ''}" data-cprov="none" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.none'))}</button>
-                  <button type="button" class="seg-btn ${selected === 'turnstile' ? 'active' : ''}" data-cprov="turnstile" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.turnstile'))}</button>
-                  <button type="button" class="seg-btn ${selected === 'cap' ? 'active' : ''}" data-cprov="cap" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.cap'))}</button>
+                  <button type="button" class="seg-btn ${selected === 'none' ? 'active' : ''}" data-cprov="none">${esc(t('admin.captcha.none'))}</button>
+                  <button type="button" class="seg-btn ${selected === 'turnstile' ? 'active' : ''}" data-cprov="turnstile">${esc(t('admin.captcha.turnstile'))}</button>
+                  <button type="button" class="seg-btn ${selected === 'cap' ? 'active' : ''}" data-cprov="cap">${esc(t('admin.captcha.cap'))}</button>
                 </div>
-                ${provLocked ? `<span class="field-hint">${esc(t('common.envLocked'))}</span>` : ''}
               </div>
 
               ${selected === 'none' ? `
@@ -1148,12 +1145,12 @@ GET ${esc(base)}/healthz</div>
                 <div class="grid-2">
                   <div class="field">
                     <label>${esc(t('admin.captcha.tsSiteKey'))} ${statusBadgeFor(tsSite)}</label>
-                    <input class="input" name="turnstileSiteKey" value="${esc(tsSite.value || '')}" ${tsSite.source === 'environment' ? 'disabled' : ''} placeholder="0x4AAAAAAA...">
+                    <input class="input" name="turnstileSiteKey" value="${esc(tsSite.value || '')}" placeholder="0x4AAAAAAA...">
                     <span class="field-hint">${esc(t('admin.captcha.tsSiteKeyHint'))}</span>
                   </div>
                   <div class="field">
                     <label>${esc(t('admin.captcha.tsSecret'))} ${statusBadgeFor(tsSec)}</label>
-                    <input class="input" name="turnstileSecret" type="password" autocomplete="off" ${tsSec.source === 'environment' ? 'disabled' : ''} placeholder="${esc(tsSec.configured ? t('admin.src.keepHint') : '0x4AAAAAAA...')}">
+                    <input class="input" name="turnstileSecret" type="password" autocomplete="off" placeholder="${esc(tsSec.configured ? t('admin.src.keepHint') : '0x4AAAAAAA...')}">
                     <span class="field-hint">${esc(t('admin.captcha.tsSecretHint'))}</span>
                   </div>
                 </div>
@@ -1161,16 +1158,16 @@ GET ${esc(base)}/healthz</div>
                 <div class="grid-2">
                   <div class="field">
                     <label>${esc(t('admin.captcha.capUrl'))} ${statusBadgeFor(capUrl)}</label>
-                    <input class="input" name="capServerUrl" type="url" value="${esc(capUrl.value || '')}" ${capUrl.source === 'environment' ? 'disabled' : ''} placeholder="https://captcha.example.com">
+                    <input class="input" name="capServerUrl" type="url" value="${esc(capUrl.value || '')}" placeholder="https://captcha.example.com">
                   </div>
                   <div class="field">
                     <label>${esc(t('admin.captcha.capPath'))}</label>
-                    <input class="input" name="capVerifyPath" value="${esc(capPath.value || '/verify')}" ${capPath.source === 'environment' ? 'disabled' : ''} placeholder="/verify">
+                    <input class="input" name="capVerifyPath" value="${esc(capPath.value || '/verify')}" placeholder="/verify">
                   </div>
                 </div>
                 <div class="field">
                   <label>${esc(t('admin.captcha.capSecret'))} ${statusBadgeFor(capSec)}</label>
-                  <input class="input" name="capSecret" type="password" autocomplete="off" ${capSec.source === 'environment' ? 'disabled' : ''} placeholder="${esc(capSec.configured ? t('admin.src.keepHint') : 'secret...')}">
+                  <input class="input" name="capSecret" type="password" autocomplete="off" placeholder="${esc(capSec.configured ? t('admin.src.keepHint') : 'secret...')}">
                 </div>
               `}
 
@@ -1182,7 +1179,7 @@ GET ${esc(base)}/healthz</div>
 
           $('#cap-seg')?.addEventListener('click', (e) => {
             const btn = e.target.closest('[data-cprov]');
-            if (!btn || btn.disabled) return;
+            if (!btn) return;
             selected = btn.dataset.cprov;
             drawCaptcha();
           });
@@ -1190,18 +1187,17 @@ GET ${esc(base)}/healthz</div>
           $('#cap-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             try {
-              const payload = {};
-              if (!provLocked) payload.captchaProvider = selected;
+              const payload = { captchaProvider: selected };
               const f = new FormData(e.target);
               if (selected === 'turnstile') {
-                if (tsSite.source !== 'environment') payload.turnstileSiteKey = String(f.get('turnstileSiteKey') || '').trim();
+                payload.turnstileSiteKey = String(f.get('turnstileSiteKey') || '').trim();
                 const sec = String(f.get('turnstileSecret') || '').trim();
-                if (tsSec.source !== 'environment' && sec) payload.turnstileSecret = sec;
+                if (sec) payload.turnstileSecret = sec;
               } else if (selected === 'cap') {
-                if (capUrl.source !== 'environment') payload.capServerUrl = String(f.get('capServerUrl') || '').trim();
-                if (capPath.source !== 'environment') payload.capVerifyPath = String(f.get('capVerifyPath') || '/verify').trim();
+                payload.capServerUrl = String(f.get('capServerUrl') || '').trim();
+                payload.capVerifyPath = String(f.get('capVerifyPath') || '/verify').trim();
                 const sec = String(f.get('capSecret') || '').trim();
-                if (capSec.source !== 'environment' && sec) payload.capSecret = sec;
+                if (sec) payload.capSecret = sec;
               }
               await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config: payload }) });
               await refreshPublicConfig();
@@ -1279,11 +1275,10 @@ GET ${esc(base)}/healthz</div>
                 <div class="row-between">
                   <strong>${esc(active.name)}</strong>
                   <label class="ios-switch">
-                    <input type="checkbox" name="enabled" ${saved ? (saved.enabled ? 'checked' : '') : 'checked'} ${fromEnv ? 'disabled' : ''}>
+                    <input type="checkbox" name="enabled" ${saved ? (saved.enabled ? 'checked' : '') : 'checked'}>
                     <span>${esc(t('admin.notify.enabled'))}</span>
                   </label>
                 </div>
-                ${fromEnv ? `<div class="callout">${esc(t('common.envLocked'))}</div>` : ''}
                 ${active.fields.map((fld) => {
                   const existingVal = cfg[fld.key] || '';
                   const isRedacted = existingVal === '[REDACTED]' || (fld.key === 'url' && String(existingVal).includes('[REDACTED]'));
@@ -1291,7 +1286,7 @@ GET ${esc(base)}/healthz</div>
                     return `
                       <div class="field">
                         <label>${esc(t(fld.label))}</label>
-                        <select class="select" name="f-${fld.key}" ${fromEnv ? 'disabled' : ''}>
+                        <select class="select" name="f-${fld.key}">
                           ${fld.options.map((opt) => `<option value="${esc(opt)}" ${existingVal === opt ? 'selected' : ''}>${esc(opt || 'Plain Text')}</option>`).join('')}
                         </select>
                       </div>
@@ -1300,12 +1295,12 @@ GET ${esc(base)}/healthz</div>
                   return `
                     <div class="field">
                       <label>${esc(t(fld.label))}</label>
-                      <input class="input" name="f-${fld.key}" type="${fld.secret ? 'password' : (fld.type || 'text')}" value="${esc(fld.secret || isRedacted ? '' : existingVal)}" ${fromEnv ? 'disabled' : ''} autocomplete="off" placeholder="${esc(isRedacted || (fld.secret && saved) ? t('admin.src.keepHint') : (fld.ph || ''))}">
+                      <input class="input" name="f-${fld.key}" type="${fld.secret ? 'password' : (fld.type || 'text')}" value="${esc(fld.secret || isRedacted ? '' : existingVal)}" autocomplete="off" placeholder="${esc(isRedacted || (fld.secret && saved) ? t('admin.src.keepHint') : (fld.ph || ''))}">
                     </div>
                   `;
                 }).join('')}
                 <div class="row">
-                  <button type="submit" class="btn btn-primary btn-sm" ${fromEnv ? 'disabled' : ''}>${esc(t('common.save'))}</button>
+                  <button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button>
                   <button type="button" class="btn btn-glass btn-sm" id="ch-test" ${saved ? '' : 'disabled'}>${esc(t('admin.notify.sendTest'))}</button>
                   ${saved && !fromEnv ? `<button type="button" class="btn btn-danger btn-sm" id="ch-del">${esc(t('common.delete'))}</button>` : ''}
                 </div>

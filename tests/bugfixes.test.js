@@ -206,11 +206,11 @@ describe('comprehensive bugfix regressions', () => {
     expect(() => assertRequiredConfig(loadConfig({ ADMIN_PASSWORD: 'x'.repeat(32), HTTPS: 'true', TLS_KEY_FILE: '', TLS_CERT_FILE: '' }))).toThrow('TLS_KEY_FILE');
   });
 
-  it('supports configuring both Turnstile Site Key and Secret Key and exposes only public fields', async () => {
+  it('supports configuring both Turnstile Site Key and Secret Key even when .env has CAPTCHA_PROVIDER=none', async () => {
     const db = createDatabase(':memory:');
     migrate(db);
     const prev = { p: process.env.CAPTCHA_PROVIDER, sk: process.env.TURNSTILE_SITE_KEY, sec: process.env.TURNSTILE_SECRET };
-    delete process.env.CAPTCHA_PROVIDER;
+    process.env.CAPTCHA_PROVIDER = 'none';
     delete process.env.TURNSTILE_SITE_KEY;
     delete process.env.TURNSTILE_SECRET;
 

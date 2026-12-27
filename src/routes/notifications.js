@@ -41,16 +41,15 @@ function maskSecrets(obj) {
 export function registerNotificationRoutes(app, { config = {}, db } = {}) {
   const resolveProvider = (provider) => {
     const name = String(provider || '').toLowerCase();
-    const envCfg = config.notificationProviders?.[name];
-    if (envCfg) return envCfg;
-    if (!db) return undefined;
-    try {
-      const row = db.prepare('SELECT config, enabled FROM notification_configs WHERE provider = ?').get(name);
-      if (row && row.enabled) {
-        return decodeStoredConfig(row.config, config.adminPassword);
-      }
-    } catch {}
-    return undefined;
+    if (db) {
+      try {
+        const row = db.prepare('SELECT config, enabled FROM notification_configs WHERE provider = ?').get(name);
+        if (row) {
+          return row.enabled ? decodeStoredConfig(row.config, config.adminPassword) : undefined;
+        }
+      } catch {}
+    }
+    return config.notificationProviders?.[name];
   };
 
   const service = createNotificationService({
