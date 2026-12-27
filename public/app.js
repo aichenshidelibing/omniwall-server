@@ -16,10 +16,13 @@
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
   };
 
+  const DEFAULT_LOGO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="1.6"/><path d="M21 15.5 16.5 11 7 20"/></svg>';
+  const DEFAULT_FAVICON_URL = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0071e3"/><rect x="12" y="15" width="40" height="34" rx="8" fill="none" stroke="#fff" stroke-width="4"/><circle cx="24" cy="27" r="3.5" fill="#fff"/><path d="M52 40 41 29 19 49" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+
   const store = {
     lang: localStorage.getItem('omniwall_lang') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'),
     theme: localStorage.getItem('omniwall_theme') || 'light',
-    pub: { siteName: 'OmniWall', siteFavicon: '', captchaProvider: 'none', turnstileSiteKey: '', capServerUrl: '' },
+    pub: { siteName: 'OmniWall', siteFavicon: '', siteLogoUrl: '', siteLogoSource: 'default', captchaProvider: 'none', turnstileSiteKey: '', capServerUrl: '' },
     ambientUrl: '',
     explore: { query: 'wallpaper', source: 'random', orientation: '', reload: false, current: null, history: [] },
     featured: { category: 'nature', items: [] },
@@ -91,6 +94,27 @@
     const fb = $('#footer-brand');
     if (bn) bn.textContent = brandName;
     if (fb) fb.textContent = brandName;
+
+    const logoUrl = store.pub.siteLogoUrl || '';
+    const fav = $('#site-favicon');
+    if (fav) fav.href = logoUrl || DEFAULT_FAVICON_URL;
+    const glyph = $('#brand-glyph');
+    if (glyph) {
+      if (logoUrl) {
+        glyph.classList.add('has-logo');
+        glyph.innerHTML = `<img src="${esc(logoUrl)}" alt="${esc(brandName)}">`;
+        const imgEl = glyph.querySelector('img');
+        if (imgEl) {
+          imgEl.onerror = () => {
+            glyph.classList.remove('has-logo');
+            glyph.innerHTML = DEFAULT_LOGO_SVG;
+          };
+        }
+      } else {
+        glyph.classList.remove('has-logo');
+        glyph.innerHTML = DEFAULT_LOGO_SVG;
+      }
+    }
     const langBtn = $('#lang-toggle');
     if (langBtn) langBtn.textContent = store.lang === 'zh' ? 'EN' : '中文';
     const themeBtn = $('#theme-toggle');
@@ -1571,26 +1595,49 @@ GET ${esc(base)}/healthz</div>
 
       /* ---- SYSTEM & 2FA ---- */
       if (tab === 'system') {
-        const [d, sess] = await Promise.all([adminApi('/api/admin/settings'), adminApi('/api/admin/session')]);
+        const [d, sess] = await Promise.all([adminApi('/api/admin/settings'), adminApi('/api/admin/session'), refreshPublicConfig()]);
         store.admin.totpEnabled = Boolean(sess.totpEnabled);
         const s = d.settings || {};
         const dur = Number(s.adminPathDurationSeconds ?? 86400);
+        const logoUrl = store.pub.siteLogoUrl || '';
+        const logoSrc = store.pub.siteLogoSource || 'default';
         body.innerHTML = `
           <form class="lg-panel stack-lg" id="sys-form">
             <div>
               <h2 class="section-title">${esc(t('admin.systemTitle'))}</h2>
               <p class="section-sub">${esc(t('admin.systemDesc'))}</p>
             </div>
-            <div class="grid-2">
-              <div class="field">
-                <label>${esc(t('admin.siteName'))}</label>
-                <input class="input" name="siteName" value="${esc(s.siteName ?? store.pub.siteName ?? 'OmniWall')}">
+
+            <div class="provider-card">
+              <div class="row-between">
+                <strong>${esc(t('admin.siteLogo'))}</strong>
+                <span class="badge ${logoSrc === 'default' ? '' : 'badge-ok'}">${esc(t(`admin.logoMode.${logoSrc}`))}</span>
               </div>
-              <div class="field">
-                <label>${esc(t('admin.siteFavicon'))}</label>
-                <input class="input" name="siteFavicon" value="${esc(s.siteFavicon ?? '')}" placeholder="https://example.com/favicon.ico">
+              <p class="provider-desc">${esc(t('admin.siteLogoHint'))}</p>
+              <div class="row">
+                <div class="logo-box ${logoUrl ? 'has-logo' : ''}" id="logo-preview">
+                  ${logoUrl ? `<img src="${esc(logoUrl)}" alt="Logo">` : DEFAULT_LOGO_SVG}
+                </div>
+                <div class="stack">
+                  <div class="row">
+                    <input type="file" id="logo-file-input" class="hidden" accept=".png,.jpg,.jpeg,.ico,.webp,.svg,image/png,image/jpeg,image/x-icon,image/webp,image/svg+xml">
+                    <button type="button" class="btn btn-primary btn-sm" id="logo-upload-btn">${esc(t('admin.logoUpload'))}</button>
+                    <button type="button" class="btn btn-glass btn-sm" id="logo-reset-btn" ${logoSrc === 'default' ? 'disabled' : ''}>${esc(t('admin.logoReset'))}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label>${esc(t('admin.siteName'))}</label>
+                  <input class="input" name="siteName" value="${esc(s.siteName ?? store.pub.siteName ?? 'OmniWall')}">
+                </div>
+                <div class="field">
+                  <label>${esc(t('admin.siteFavicon'))}</label>
+                  <input class="input" name="siteFavicon" value="${esc(s.siteFavicon ?? '')}" placeholder="https://example.com/logo.png">
+                </div>
               </div>
             </div>
+
             <div class="grid-2">
               <div class="field">
                 <label>${esc(t('admin.cacheTtl'))}</label>
@@ -1636,13 +1683,53 @@ GET ${esc(base)}/healthz</div>
               <button type="button" class="btn btn-primary btn-sm" id="totp-gen">${esc(t('admin.totpGen'))}</button>
               ${store.admin.totpEnabled ? `<button type="button" class="btn btn-danger btn-sm" id="totp-disable">${esc(t('admin.totpDisable'))}</button>` : ''}
             </div>
-            <div class="code-box hidden" id="totp-out"></div>
+            <div class="totp-bind hidden" id="totp-out">
+              <div class="qr-frame"><img id="totp-qr-img" alt="2FA QR Code"></div>
+              <div class="stack">
+                <p class="provider-desc">${esc(t('admin.totpScanGuide'))}</p>
+                <div class="code-box" id="totp-secret-box"></div>
+                <div class="row">
+                  <button type="button" class="btn btn-glass btn-sm" id="totp-copy-secret">${esc(t('admin.totpCopySecret'))}</button>
+                  <button type="button" class="btn btn-glass btn-sm" id="totp-copy-uri">${esc(t('admin.totpCopyUri'))}</button>
+                </div>
+              </div>
+            </div>
             <form class="row" id="totp-verify-form">
               <input class="input" name="code" inputmode="numeric" placeholder="${esc(t('admin.totpCode'))}" required>
               <button type="submit" class="btn btn-glass btn-sm">${esc(t('admin.totpVerify'))}</button>
             </form>
           </div>
         `;
+
+        $('#logo-upload-btn')?.addEventListener('click', () => $('#logo-file-input')?.click());
+        $('#logo-file-input')?.addEventListener('change', async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          if (file.size > 512 * 1024) {
+            toast(t('admin.logoTooBig'), 'err');
+            e.target.value = '';
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = async () => {
+            try {
+              await adminApi('/api/admin/logo', { method: 'POST', body: JSON.stringify({ dataUrl: String(reader.result || '') }) });
+              await refreshPublicConfig();
+              toast(t('admin.logoUploaded'), 'ok');
+              loadAdminTab('system');
+            } catch (err) { toast(err.message, 'err'); }
+          };
+          reader.readAsDataURL(file);
+        });
+
+        $('#logo-reset-btn')?.addEventListener('click', async () => {
+          try {
+            await adminApi('/api/admin/logo', { method: 'DELETE' });
+            await refreshPublicConfig();
+            toast(t('admin.logoResetDone'), 'ok');
+            loadAdminTab('system');
+          } catch (err) { toast(err.message, 'err'); }
+        });
 
         $('#dur-presets')?.addEventListener('click', (e) => {
           const btn = e.target.closest('[data-dur]');
@@ -1682,16 +1769,21 @@ GET ${esc(base)}/healthz</div>
           } catch (err) { toast(err.message, 'err'); }
         });
 
+        let latestTotp = { secret: '', otpauth: '' };
         $('#totp-gen')?.addEventListener('click', async () => {
           try {
             const res = await adminApi('/api/admin/totp/setup', { method: 'POST' });
+            latestTotp = { secret: res.secret || '', otpauth: res.otpauth || '' };
             const out = $('#totp-out');
-            if (out) {
-              out.classList.remove('hidden');
-              out.textContent = `Secret (Base32): ${res.secret}\nURI: ${res.otpauth}`;
-            }
+            const qrImg = $('#totp-qr-img');
+            const secBox = $('#totp-secret-box');
+            if (qrImg && res.qrDataUrl) qrImg.src = res.qrDataUrl;
+            if (secBox) secBox.textContent = res.secret || '';
+            if (out) out.classList.remove('hidden');
           } catch (err) { toast(err.message, 'err'); }
         });
+        $('#totp-copy-secret')?.addEventListener('click', () => latestTotp.secret && copyText(latestTotp.secret));
+        $('#totp-copy-uri')?.addEventListener('click', () => latestTotp.otpauth && copyText(latestTotp.otpauth));
         $('#totp-disable')?.addEventListener('click', async () => {
           try {
             await adminApi('/api/admin/totp', { method: 'DELETE' });

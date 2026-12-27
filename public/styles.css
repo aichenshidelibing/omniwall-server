@@ -208,9 +208,15 @@ html[data-theme="dark"] .ambient-wall.loaded { opacity: 0.42; }
   place-items: center;
   background: var(--accent);
   color: #fff;
+  overflow: hidden;
   box-shadow: 0 6px 18px -4px var(--accent-ring), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
+.brand-glyph.has-logo {
+  background: var(--glass-well-focus);
+  box-shadow: var(--shadow-sm);
+}
 .brand-glyph svg { width: 18px; height: 18px; }
+.brand-glyph img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .brand-copy strong {
   display: block;
@@ -802,6 +808,52 @@ html[data-theme="dark"] .ambient-wall.loaded { opacity: 0.42; }
 .w-full { width: 100%; }
 .w-short { max-width: 180px; }
 .hidden { display: none !important; }
+
+/* Site Logo & 2FA QR Binding */
+.logo-box {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-sm);
+}
+.logo-box.has-logo { background: var(--glass-well-focus); }
+.logo-box svg { width: 26px; height: 26px; }
+.logo-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.totp-bind {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  padding: 18px;
+  border-radius: var(--r-lg);
+  background: var(--glass-well);
+  border: 1px solid var(--hairline);
+}
+.qr-frame {
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  display: grid;
+  place-items: center;
+}
+.qr-frame img {
+  width: 188px;
+  height: 188px;
+  display: block;
+  border-radius: 6px;
+}
+@media (max-width: 720px) {
+  .totp-bind { grid-template-columns: 1fr; justify-items: start; }
+}
 .muted { color: var(--ink-3); }
 .soft { color: var(--ink-2); }
 .mt-8 { margin-top: 8px; }

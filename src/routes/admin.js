@@ -1,7 +1,35 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
+import QRCode from 'qrcode';
 import { configuredSources } from '../services/image-service.js';
 import { hashIp } from '../db/repositories/security.js';
 import { ADMIN_CONFIG_FIELDS } from '../db/repositories/admin-config.js';
+
+const MAX_LOGO_BYTES = 512 * 1024;
+const ALLOWED_LOGO_MIMES = new Set(['image/png', 'image/jpeg', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/webp', 'image/svg+xml']);
+
+function validateLogoPayload(mime, buffer) {
+  if (!ALLOWED_LOGO_MIMES.has(mime)) return false;
+  if (!buffer.length || buffer.length > MAX_LOGO_BYTES) return false;
+  if (mime === 'image/png') {
+    return buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (mime === 'image/jpeg') {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mime === 'image/x-icon' || mime === 'image/vnd.microsoft.icon') {
+    return buffer.length >= 4 && buffer[0] === 0x00 && buffer[1] === 0x00 && (buffer[2] === 0x01 || buffer[2] === 0x02) && buffer[3] === 0x00;
+  }
+  if (mime === 'image/webp') {
+    return buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  if (mime === 'image/svg+xml') {
+    const text = buffer.toString('utf8').trim();
+    if (!/^<(?:svg|\?xml)\b/i.test(text) || !/<svg\b/i.test(text)) return false;
+    if (/<script\b|\bon[a-z]+\s*=|javascript:/i.test(text)) return false;
+    return true;
+  }
+  return false;
+}
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -268,6 +296,9 @@ export function registerAdminRoutes(app, { db, config }) {
         }
         stmt.run(key, JSON.stringify(value));
       }
+      if (Object.hasOwn(settings, 'siteFavicon') && typeof settings.siteFavicon === 'string' && settings.siteFavicon.trim()) {
+        db.prepare("DELETE FROM settings WHERE key = 'admin.siteLogo'").run();
+      }
     });
     try {
       save();
@@ -389,15 +420,51 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true, cleared };
   });
 
+  app.post('/api/admin/logo', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+    const body = jsonBody(request);
+    let mime = String(body.mime || '').trim().toLowerCase();
+    let b64 = String(body.data || '').trim();
+    if (typeof body.dataUrl === 'string' && body.dataUrl.startsWith('data:')) {
+      const m = body.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (!m) return reply.code(400).send({ error: 'invalid_logo_data_url' });
+      mime = m[1].toLowerCase();
+      b64 = m[2];
+    }
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    if (!ALLOWED_LOGO_MIMES.has(mime)) {
+      return reply.code(400).send({ error: 'unsupported_logo_format' });
+    }
+    let buffer;
+    try {
+      buffer = Buffer.from(b64, 'base64');
+    } catch {
+      return reply.code(400).send({ error: 'invalid_logo_encoding' });
+    }
+    if (!validateLogoPayload(mime, buffer)) {
+      return reply.code(400).send({ error: 'invalid_logo_file' });
+    }
+    const updatedAt = Date.now();
+    const record = JSON.stringify({ mime, data: buffer.toString('base64'), updatedAt });
+    db.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('admin.siteLogo', ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP")
+      .run(record);
+    return { ok: true, logoUrl: `/api/public/logo?v=${updatedAt}`, mime };
+  });
+
+  app.delete('/api/admin/logo', { preHandler: [requireSession, requireCsrf] }, async () => {
+    db.prepare("DELETE FROM settings WHERE key IN ('admin.siteLogo', 'siteFavicon')").run();
+    app.reloadRuntimeConfig?.();
+    return { ok: true };
+  });
+
   app.post('/api/admin/totp/setup', { preHandler: [requireSession, requireCsrf] }, async (request) => {
     const secret = base32Encode(randomBytes(20));
     db.prepare('INSERT INTO totp_secrets(username,secret,enabled) VALUES(?,?,0) ON CONFLICT(username) DO UPDATE SET secret=excluded.secret,enabled=0')
       .run(request.adminSession.username, secret);
-    const label = encodeURIComponent(`OmniWall:${request.adminSession.username}`);
-    return {
-      secret,
-      otpauth: `otpauth://totp/${label}?secret=${secret}&issuer=OmniWall&algorithm=SHA1&digits=6&period=30`
-    };
+    const issuer = String(config.siteName || 'OmniWall').trim() || 'OmniWall';
+    const label = encodeURIComponent(`${issuer}:${request.adminSession.username}`);
+    const otpauth = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+    const qrDataUrl = await QRCode.toDataURL(otpauth, { width: 220, margin: 2, errorCorrectionLevel: 'M' });
+    return { secret, otpauth, qrDataUrl };
   });
 
   app.post('/api/admin/totp/verify', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {

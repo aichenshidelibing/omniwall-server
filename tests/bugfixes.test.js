@@ -113,9 +113,10 @@ describe('comprehensive bugfix regressions', () => {
 
     const setupRes = await app.inject({ method: 'POST', url: '/api/admin/totp/setup', headers: { cookie, 'x-csrf-token': csrf } });
     expect(setupRes.statusCode).toBe(200);
-    const { secret, otpauth } = JSON.parse(setupRes.body);
+    const { secret, otpauth, qrDataUrl } = JSON.parse(setupRes.body);
     expect(secret).toMatch(/^[A-Z2-7]+$/);
     expect(otpauth).toContain(`secret=${secret}`);
+    expect(qrDataUrl).toMatch(/^data:image\/png;base64,/);
 
     // Missing CSRF must be rejected with 403
     const noCsrf = await app.inject({ method: 'POST', url: '/api/admin/totp/verify', headers: { cookie }, payload: { code: generateTotpCode(secret) } });
@@ -254,5 +255,61 @@ describe('comprehensive bugfix regressions', () => {
     if (prev.p !== undefined) process.env.CAPTCHA_PROVIDER = prev.p;
     if (prev.sk !== undefined) process.env.TURNSTILE_SITE_KEY = prev.sk;
     if (prev.sec !== undefined) process.env.TURNSTILE_SECRET = prev.sec;
+  });
+
+  it('supports uploading PNG and JPG site logos, serving /api/public/logo, rejecting unsafe files, and resetting to default', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie, csrf } = await loginAdmin(app);
+
+    // 1x1 PNG magic bytes
+    const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const upPng = await app.inject({
+      method: 'POST',
+      url: '/api/admin/logo',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { dataUrl: `data:image/png;base64,${pngB64}` }
+    });
+    expect(upPng.statusCode).toBe(200);
+    const servePng = await app.inject({ method: 'GET', url: '/api/public/logo' });
+    expect(servePng.statusCode).toBe(200);
+    expect(servePng.headers['content-type']).toContain('image/png');
+
+    // Minimal valid JPEG magic bytes
+    const jpgB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]).toString('base64');
+    const upJpg = await app.inject({
+      method: 'POST',
+      url: '/api/admin/logo',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { dataUrl: `data:image/jpeg;base64,${jpgB64}` }
+    });
+    expect(upJpg.statusCode).toBe(200);
+    const serveJpg = await app.inject({ method: 'GET', url: '/api/public/logo' });
+    expect(serveJpg.statusCode).toBe(200);
+    expect(serveJpg.headers['content-type']).toContain('image/jpeg');
+
+    const pubAfterUpload = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/config' })).body);
+    expect(pubAfterUpload.siteLogoSource).toBe('upload');
+    expect(pubAfterUpload.siteLogoUrl).toContain('/api/public/logo?v=');
+
+    // Reject script-injected SVG
+    const badSvg = Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64');
+    const rejSvg = await app.inject({
+      method: 'POST',
+      url: '/api/admin/logo',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { dataUrl: `data:image/svg+xml;base64,${badSvg}` }
+    });
+    expect(rejSvg.statusCode).toBe(400);
+
+    // Reset to default
+    const reset = await app.inject({ method: 'DELETE', url: '/api/admin/logo', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(reset.statusCode).toBe(200);
+    const pubReset = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/config' })).body);
+    expect(pubReset.siteLogoSource).toBe('default');
+    expect(pubReset.siteLogoUrl).toBe('');
+
+    await app.close();
   });
 });

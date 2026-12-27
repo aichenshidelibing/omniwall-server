@@ -61,13 +61,15 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     }
     try {
       const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','imageCacheTtlSeconds','imageRecentTtlSeconds')").all() || [];
-      for (const r of rows) {
-        const val = JSON.parse(r.value);
-        if (r.key === 'adminPathDurationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 300 && Number(val) <= 31536000) runtimeConfig.adminPathDurationSeconds = Number(val);
-        if (r.key === 'siteName' && typeof val === 'string' && val.trim()) runtimeConfig.siteName = val.trim();
-        if (r.key === 'siteFavicon' && typeof val === 'string') runtimeConfig.siteFavicon = val.trim();
-        if (r.key === 'imageCacheTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageCacheTtlSeconds = Number(val);
-        if (r.key === 'imageRecentTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageRecentTtlSeconds = Number(val);
+      const rowMap = new Map(rows.map((r) => [r.key, r.value]));
+      if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
+      for (const [k, rawVal] of rowMap.entries()) {
+        const val = JSON.parse(rawVal);
+        if (k === 'adminPathDurationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 300 && Number(val) <= 31536000) runtimeConfig.adminPathDurationSeconds = Number(val);
+        if (k === 'siteName' && typeof val === 'string' && val.trim()) runtimeConfig.siteName = val.trim();
+        if (k === 'siteFavicon' && typeof val === 'string') runtimeConfig.siteFavicon = val.trim();
+        if (k === 'imageCacheTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageCacheTtlSeconds = Number(val);
+        if (k === 'imageRecentTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageRecentTtlSeconds = Number(val);
       }
     } catch {}
   };
@@ -172,13 +174,43 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   }
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/healthz', async () => ({ status: 'ok' }));
-  app.get('/api/public/config', async () => ({
-    siteName: runtimeConfig.siteName || 'OmniWall',
-    siteFavicon: runtimeConfig.siteFavicon || '',
-    captchaProvider: runtimeConfig.captchaProvider || 'none',
-    turnstileSiteKey: runtimeConfig.captchaProvider === 'turnstile' ? (runtimeConfig.turnstileSiteKey || '') : '',
-    capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : ''
-  }));
+  app.get('/api/public/logo', async (_request, reply) => {
+    try {
+      const row = db?.prepare("SELECT value FROM settings WHERE key = 'admin.siteLogo'").get();
+      if (!row) return reply.code(404).send({ error: 'logo_not_found' });
+      const parsed = JSON.parse(row.value);
+      if (!parsed?.mime || !parsed?.data) return reply.code(404).send({ error: 'logo_not_found' });
+      reply.header('Content-Type', parsed.mime);
+      reply.header('Cache-Control', 'public, max-age=300');
+      if (parsed.mime === 'image/svg+xml') {
+        reply.header('Content-Security-Policy', 'sandbox');
+      }
+      return reply.send(Buffer.from(parsed.data, 'base64'));
+    } catch {
+      return reply.code(404).send({ error: 'logo_not_found' });
+    }
+  });
+  app.get('/api/public/config', async () => {
+    let uploaded = null;
+    try {
+      const row = db?.prepare("SELECT value FROM settings WHERE key = 'admin.siteLogo'").get();
+      if (row) uploaded = JSON.parse(row.value);
+    } catch {}
+    const hasUpload = Boolean(uploaded?.mime && uploaded?.data);
+    const siteLogoUrl = hasUpload
+      ? `/api/public/logo?v=${uploaded.updatedAt || 1}`
+      : (runtimeConfig.siteFavicon || '');
+    const siteLogoSource = hasUpload ? 'upload' : (runtimeConfig.siteFavicon ? 'url' : 'default');
+    return {
+      siteName: runtimeConfig.siteName || 'OmniWall',
+      siteFavicon: runtimeConfig.siteFavicon || '',
+      siteLogoUrl,
+      siteLogoSource,
+      captchaProvider: runtimeConfig.captchaProvider || 'none',
+      turnstileSiteKey: runtimeConfig.captchaProvider === 'turnstile' ? (runtimeConfig.turnstileSiteKey || '') : '',
+      capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : ''
+    };
+  });
 
   registerRandomRoutes(app, { config: runtimeConfig, db });
   registerAdminRoutes(app, { db, config: runtimeConfig });
