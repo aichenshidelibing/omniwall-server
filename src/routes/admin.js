@@ -239,6 +239,9 @@ export function registerAdminRoutes(app, { db, config }) {
       if (field.url && value && !/^https?:\/\//i.test(value) && key !== 'capVerifyPath') {
         return reply.code(400).send({ error: 'invalid_config_url', field: key });
       }
+      if (key === 'captchaProvider' && value && !['none', 'cap', 'turnstile'].includes(value.toLowerCase())) {
+        return reply.code(400).send({ error: 'invalid_captcha_provider', field: key });
+      }
     }
     try {
       app.adminConfig.save(values);
@@ -268,9 +271,7 @@ export function registerAdminRoutes(app, { db, config }) {
     });
     try {
       save();
-      if (Object.hasOwn(settings, 'adminPathDurationSeconds')) {
-        config.adminPathDurationSeconds = Number(settings.adminPathDurationSeconds);
-      }
+      app.reloadRuntimeConfig?.();
     } catch (error) {
       return reply.code(400).send({ error: error.message });
     }

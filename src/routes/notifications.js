@@ -92,11 +92,29 @@ export function registerNotificationRoutes(app, { config = {}, db } = {}) {
       return reply.code(400).send({ error: 'unsupported_provider' });
     }
     const b = request.body && typeof request.body === 'object' ? request.body : {};
-    const cfg = b.config && typeof b.config === 'object' && !Array.isArray(b.config) ? b.config : null;
-    if (!cfg) return reply.code(400).send({ error: 'config_object_required' });
-    const encrypted = encryptConfig(JSON.stringify(cfg), config.adminPassword);
+    const incoming = b.config && typeof b.config === 'object' && !Array.isArray(b.config) ? b.config : null;
+    if (!incoming) return reply.code(400).send({ error: 'config_object_required' });
+    // Preserve existing secrets when secret fields are omitted or left blank in visual forms
+    const existingRow = db.prepare('SELECT config FROM notification_configs WHERE provider = ?').get(provider);
+    const existing = existingRow ? decodeStoredConfig(existingRow.config, config.adminPassword) : {};
+    const merged = { ...existing };
+    for (const [k, v] of Object.entries(incoming)) {
+      if (SECRET_FIELDS.has(k) && (v === '' || v === '[REDACTED]')) continue;
+      if (v === '' || v == null) delete merged[k];
+      else merged[k] = v;
+    }
+    const encrypted = encryptConfig(JSON.stringify(merged), config.adminPassword);
     db.prepare('INSERT INTO notification_configs(provider,config,enabled) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP')
       .run(provider, encrypted, b.enabled === false ? 0 : 1);
+    return { ok: true };
+  });
+
+  app.delete('/api/admin/notifications/:provider', { preHandler: [app.adminRequireSession, app.adminRequireCsrf] }, async (request, reply) => {
+    const provider = String(request.params.provider || '').toLowerCase();
+    if (!ALLOWED_PROVIDERS.has(provider)) {
+      return reply.code(400).send({ error: 'unsupported_provider' });
+    }
+    db.prepare('DELETE FROM notification_configs WHERE provider = ?').run(provider);
     return { ok: true };
   });
 

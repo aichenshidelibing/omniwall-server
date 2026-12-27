@@ -45,21 +45,27 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     for (const [key, item] of Object.entries(app.adminConfig.metadata())) {
       if (item.source === 'database') {
         const value = app.adminConfig.get(key).value;
-        if (value) runtimeConfig[key] = value;
+        if (value) runtimeConfig[key] = key === 'captchaProvider' ? value.toLowerCase() : value;
+      } else if (item.source === 'unset') {
+        if (key === 'captchaProvider') runtimeConfig.captchaProvider = config.captchaProvider || 'none';
+        else if (key === 'turnstileSiteKey') runtimeConfig.turnstileSiteKey = config.turnstileSiteKey || '';
+        else if (key === 'capServerUrl') runtimeConfig.capServerUrl = config.capServerUrl || '';
+        else if (key === 'capVerifyPath') runtimeConfig.capVerifyPath = config.capVerifyPath || '/verify';
       }
     }
+    try {
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','imageCacheTtlSeconds','imageRecentTtlSeconds')").all() || [];
+      for (const r of rows) {
+        const val = JSON.parse(r.value);
+        if (r.key === 'adminPathDurationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 300 && Number(val) <= 31536000) runtimeConfig.adminPathDurationSeconds = Number(val);
+        if (r.key === 'siteName' && typeof val === 'string' && val.trim()) runtimeConfig.siteName = val.trim();
+        if (r.key === 'siteFavicon' && typeof val === 'string') runtimeConfig.siteFavicon = val.trim();
+        if (r.key === 'imageCacheTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageCacheTtlSeconds = Number(val);
+        if (r.key === 'imageRecentTtlSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 1) runtimeConfig.imageRecentTtlSeconds = Number(val);
+      }
+    } catch {}
   };
   syncAdminConfig();
-
-  try {
-    const durRow = db?.prepare("SELECT value FROM settings WHERE key = 'adminPathDurationSeconds'").get();
-    if (durRow) {
-      const parsed = Number(JSON.parse(durRow.value));
-      if (Number.isSafeInteger(parsed) && parsed >= 300 && parsed <= 31536000) {
-        runtimeConfig.adminPathDurationSeconds = parsed;
-      }
-    }
-  } catch {}
 
   const buildVerifier = () => {
     if (captchaVerifier || capVerifier) return captchaVerifier || capVerifier;
@@ -160,6 +166,13 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   }
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/api/public/config', async () => ({
+    siteName: runtimeConfig.siteName || 'OmniWall',
+    siteFavicon: runtimeConfig.siteFavicon || '',
+    captchaProvider: runtimeConfig.captchaProvider || 'none',
+    turnstileSiteKey: runtimeConfig.captchaProvider === 'turnstile' ? (runtimeConfig.turnstileSiteKey || '') : '',
+    capServerUrl: runtimeConfig.captchaProvider === 'cap' ? (runtimeConfig.capServerUrl || '') : ''
+  }));
 
   registerRandomRoutes(app, { config: runtimeConfig, db });
   registerAdminRoutes(app, { db, config: runtimeConfig });

@@ -3,14 +3,39 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  const ICONS = {
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>',
+    image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v5c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V7l-8-4Z"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+    key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>',
+    inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+  };
+
   const store = {
     lang: localStorage.getItem('omniwall_lang') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'),
-    theme: localStorage.getItem('omniwall_theme') || 'dark',
+    theme: localStorage.getItem('omniwall_theme') || 'light',
+    pub: { siteName: 'OmniWall', siteFavicon: '', captchaProvider: 'none', turnstileSiteKey: '', capServerUrl: '' },
+    ambientUrl: '',
     explore: { query: 'wallpaper', source: 'random', orientation: '', reload: false, current: null, history: [] },
     featured: { category: 'nature', items: [] },
     daily: { orientation: '', current: null },
     builder: { endpoint: '/api/random', query: 'nature', source: 'random', orientation: '', info: true, reload: false, noStore: false, apiKey: '', snippetTab: 'curl', lastJson: '', lastImage: '' },
-    admin: { authenticated: false, username: '', csrf: '', tab: 'overview', createdKey: '', totpEnabled: false, needTotp: false }
+    admin: {
+      authenticated: false,
+      username: '',
+      csrf: '',
+      tab: 'overview',
+      createdKey: '',
+      totpEnabled: false,
+      needTotp: false,
+      notifySelected: 'telegram',
+      feedbackFilter: ''
+    }
   };
 
   function t(key) {
@@ -47,18 +72,32 @@
     }
   }
 
+  function setAmbientWallpaper(url) {
+    if (!url || url === store.ambientUrl) return;
+    store.ambientUrl = url;
+    const img = $('#ambient-wall');
+    if (!img) return;
+    img.classList.remove('loaded');
+    img.onload = () => img.classList.add('loaded');
+    img.src = url;
+  }
+
   function applyChrome() {
     document.documentElement.lang = store.lang === 'zh' ? 'zh-CN' : 'en';
     document.documentElement.dataset.theme = store.theme;
+    const brandName = store.pub.siteName || 'OmniWall';
+    document.title = brandName;
+    const bn = $('#brand-name');
+    const fb = $('#footer-brand');
+    if (bn) bn.textContent = brandName;
+    if (fb) fb.textContent = brandName;
     const langBtn = $('#lang-toggle');
     if (langBtn) langBtn.textContent = store.lang === 'zh' ? 'EN' : '中文';
     const themeBtn = $('#theme-toggle');
-    if (themeBtn) themeBtn.textContent = store.theme === 'dark' ? '☀' : '☾';
-    $$('[data-i18n]').forEach((el) => {
-      el.textContent = t(el.dataset.i18n);
-    });
+    if (themeBtn) themeBtn.innerHTML = store.theme === 'dark' ? ICONS.sun : ICONS.moon;
+    $$('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
     const path = location.pathname;
-    $$('.main-nav a').forEach((a) => {
+    $$('.nav-pill a').forEach((a) => {
       const target = a.dataset.nav;
       a.classList.toggle('active', target === '/' ? path === '/' : path === target || path.startsWith(target + '/'));
     });
@@ -105,11 +144,11 @@
     view.innerHTML = `
       <section class="hero-grid">
         <div class="hero-copy">
-          <div class="pill-badge">
-            <span class="status-dot" id="health-dot"></span>
+          <div class="status-chip">
+            <span class="dot" id="health-dot"></span>
             <span id="health-text">${esc(t('home.badge'))}</span>
           </div>
-          <h1>${esc(t('home.title1'))}<br><span class="gradient-text">${esc(t('home.title2'))}</span></h1>
+          <h1>${esc(t('home.title1'))}<br><span>${esc(t('home.title2'))}</span></h1>
           <p class="hero-lede">${esc(t('home.lede'))}</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/explore" data-nav="/explore">${esc(t('home.ctaExplore'))}</a>
@@ -117,12 +156,12 @@
             <a class="btn btn-glass" href="/docs" data-nav="/docs">${esc(t('home.ctaDocs'))}</a>
           </div>
         </div>
-        <div class="glass-panel hero-preview-card">
-          <div class="preview-stage" id="home-stage">
+        <div class="lg-panel stage-card">
+          <div class="stage-frame" id="home-stage">
             <div class="skeleton">${esc(t('common.loading'))}</div>
           </div>
-          <div class="preview-bar">
-            <div class="preview-meta" id="home-meta">
+          <div class="stage-bar">
+            <div class="stage-meta" id="home-meta">
               <strong>${esc(t('home.previewTitle'))}</strong>
               <span>/api/random?info=true</span>
             </div>
@@ -132,34 +171,34 @@
       </section>
 
       <section class="bento-grid">
-        <article class="glass-card bento-card">
-          <span class="tag tag-accent">01 · /api/random</span>
+        <article class="lg-card interactive bento-card">
+          <span class="badge badge-blue">/api/random</span>
           <h3>${esc(t('home.f1Title'))}</h3>
           <p>${esc(t('home.f1Desc'))}</p>
-          <a class="card-link" href="/explore" data-nav="/explore">${esc(t('home.f1Link'))}</a>
+          <a class="link-arrow" href="/explore" data-nav="/explore">${esc(t('home.f1Link'))}</a>
         </article>
-        <article class="glass-card bento-card">
-          <span class="tag tag-ok">02 · /api/daily</span>
+        <article class="lg-card interactive bento-card">
+          <span class="badge badge-ok">/api/daily</span>
           <h3>${esc(t('home.f2Title'))}</h3>
           <p>${esc(t('home.f2Desc'))}</p>
-          <a class="card-link" href="/daily" data-nav="/daily">${esc(t('home.f2Link'))}</a>
+          <a class="link-arrow" href="/daily" data-nav="/daily">${esc(t('home.f2Link'))}</a>
         </article>
-        <article class="glass-card bento-card">
-          <span class="tag">03 · Builder</span>
+        <article class="lg-card interactive bento-card">
+          <span class="badge">Playground</span>
           <h3>${esc(t('home.f3Title'))}</h3>
           <p>${esc(t('home.f3Desc'))}</p>
-          <a class="card-link" href="/url-builder" data-nav="/url-builder">${esc(t('home.f3Link'))}</a>
+          <a class="link-arrow" href="/url-builder" data-nav="/url-builder">${esc(t('home.f3Link'))}</a>
         </article>
-        <article class="glass-card bento-card">
-          <span class="tag">04 · Ops</span>
+        <article class="lg-card interactive bento-card">
+          <span class="badge">Security</span>
           <h3>${esc(t('home.f4Title'))}</h3>
           <p>${esc(t('home.f4Desc'))}</p>
-          <a class="card-link" href="/feedback" data-nav="/feedback">${esc(t('home.f4Link'))}</a>
+          <a class="link-arrow" href="/feedback" data-nav="/feedback">${esc(t('home.f4Link'))}</a>
         </article>
       </section>
     `;
 
-    const loadHeroImage = async (reload = false) => {
+    const loadHero = async (reload = false) => {
       const stage = $('#home-stage');
       const meta = $('#home-meta');
       if (!stage) return;
@@ -169,14 +208,15 @@
         stage.innerHTML = `<div class="skeleton">${esc(t('common.noImage'))}</div>`;
         return;
       }
+      setAmbientWallpaper(data.url);
       stage.innerHTML = `<img src="${esc(data.url)}" alt="${esc(data.title || 'Wallpaper')}">`;
       if (meta) {
-        meta.innerHTML = `<strong>${esc(data.title || t('home.previewTitle'))}</strong><span>${esc(data.source || '')} · ${esc(data.author || 'Unknown')}</span>`;
+        meta.innerHTML = `<strong>${esc(data.title || t('home.previewTitle'))}</strong><span>${esc(data.source || '')} · ${esc(data.author || '')}</span>`;
       }
     };
 
-    $('#home-shuffle')?.addEventListener('click', () => loadHeroImage(true));
-    loadHeroImage(false);
+    $('#home-shuffle')?.addEventListener('click', () => loadHero(true));
+    loadHero(false);
 
     fetchJson('/healthz').then(({ ok }) => {
       const dot = $('#health-dot');
@@ -192,13 +232,12 @@
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-accent">${esc(t('explore.eyebrow'))}</span>
           <h1>${esc(t('explore.title'))}</h1>
           <p>${esc(t('explore.desc'))}</p>
         </div>
       </div>
 
-      <form class="glass-panel filter-bar" id="explore-form">
+      <form class="lg-panel filter-bar" id="explore-form">
         <div class="field">
           <label for="ex-query">${esc(t('explore.query'))}</label>
           <input class="input" id="ex-query" name="query" value="${esc(st.query)}" placeholder="${esc(t('explore.queryPlaceholder'))}">
@@ -221,46 +260,43 @@
             <option value="portrait" ${st.orientation === 'portrait' ? 'selected' : ''}>${esc(t('common.portrait'))}</option>
           </select>
         </div>
-        <label class="check-pill">
+        <label class="ios-switch">
           <input type="checkbox" name="reload" ${st.reload ? 'checked' : ''}>
           <span>${esc(t('explore.bypass'))}</span>
         </label>
         <button type="submit" class="btn btn-primary">${esc(t('explore.fetch'))}</button>
       </form>
 
-      <div class="glass-panel">
-        <div class="preview-stage tall" id="explore-stage">
+      <div class="lg-panel stage-card">
+        <div class="stage-frame wide" id="explore-stage">
           <div class="skeleton">${esc(t('common.loading'))}</div>
         </div>
-        <div class="preview-bar mt-12">
-          <div class="preview-meta" id="explore-meta">
-            <strong>—</strong>
-            <span>—</span>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn btn-glass btn-sm" id="ex-copy-img">${esc(t('common.copy'))}</button>
+        <div class="stage-bar">
+          <div class="stage-meta" id="explore-meta"><strong>—</strong><span>—</span></div>
+          <div class="row">
+            <button type="button" class="btn btn-glass btn-sm" id="ex-copy-img">${esc(t('common.copyLink'))}</button>
             <button type="button" class="btn btn-glass btn-sm" id="ex-copy-api">${esc(t('explore.copyApi'))}</button>
             <a class="btn btn-primary btn-sm" id="ex-open" href="#" target="_blank" rel="noopener noreferrer">${esc(t('common.openOriginal'))}</a>
           </div>
         </div>
       </div>
 
-      <section class="glass-panel mt-18 ${st.history.length ? '' : 'hidden'}" id="ex-history-wrap">
-        <div class="row-actions">
+      <section class="lg-panel mt-12 ${st.history.length ? '' : 'hidden'}" id="ex-history-wrap">
+        <div class="row">
           <strong>${esc(t('explore.history'))}</strong>
-          <span class="tag" id="ex-history-count">${st.history.length}</span>
+          <span class="badge" id="ex-history-count">${st.history.length}</span>
         </div>
         <div class="history-strip" id="ex-history"></div>
       </section>
     `;
 
-    const buildApiUrl = (includeInfo = false) => {
+    const buildUrl = (info = false) => {
       const u = new URL('/api/random', location.origin);
       if (st.query) u.searchParams.set('query', st.query);
       if (st.source && st.source !== 'random') u.searchParams.set('source', st.source);
       if (st.orientation) u.searchParams.set('orientation', st.orientation);
       if (st.reload) u.searchParams.set('reload', 'true');
-      if (includeInfo) u.searchParams.set('info', 'true');
+      if (info) u.searchParams.set('info', 'true');
       return u.toString();
     };
 
@@ -273,10 +309,11 @@
         stage.innerHTML = `<div class="skeleton">${esc(t('common.noImage'))}</div>`;
         return;
       }
+      setAmbientWallpaper(img.url);
       stage.innerHTML = `<img src="${esc(img.url)}" alt="${esc(img.title || 'Wallpaper')}">`;
       if (meta) {
         const badge = img.cached ? t('common.cached') : t('common.fresh');
-        meta.innerHTML = `<strong>${esc(img.title || 'Wallpaper')}</strong><span>${esc(t('common.source'))}: ${esc(img.source)} · ${esc(t('common.author'))}: ${esc(img.author || 'Unknown')} · ${esc(badge)}</span>`;
+        meta.innerHTML = `<strong>${esc(img.title || 'Wallpaper')}</strong><span>${esc(img.source)} · ${esc(img.author || '')} · ${esc(badge)}</span>`;
       }
       if (open) open.href = img.source_url || img.url;
     };
@@ -294,7 +331,7 @@
     const runFetch = async () => {
       const stage = $('#explore-stage');
       if (stage) stage.innerHTML = `<div class="skeleton">${esc(t('common.loading'))}</div>`;
-      const { ok, data } = await fetchJson(buildApiUrl(true));
+      const { ok, data } = await fetchJson(buildUrl(true));
       if (!ok || !data.url) {
         drawCurrent(null);
         toast(data.error || t('common.noImage'), 'err');
@@ -318,57 +355,44 @@
       st.reload = Boolean(f.get('reload'));
       runFetch();
     });
-
     $('#ex-copy-img')?.addEventListener('click', () => st.current?.url && copyText(st.current.url));
-    $('#ex-copy-api')?.addEventListener('click', () => copyText(buildApiUrl(false)));
+    $('#ex-copy-api')?.addEventListener('click', () => copyText(buildUrl(false)));
     $('#ex-history')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-hidx]');
       if (!btn) return;
       const item = st.history[Number(btn.dataset.hidx)];
-      if (item) {
-        st.current = item;
-        drawCurrent(item);
-      }
+      if (item) { st.current = item; drawCurrent(item); }
     });
 
-    if (st.current) {
-      drawCurrent(st.current);
-      drawHistory();
-    } else {
-      runFetch();
-    }
+    if (st.current) { drawCurrent(st.current); drawHistory(); } else runFetch();
   }
 
   /* ===================== PAGE: FEATURED ===================== */
   function renderFeatured(view) {
     const categories = ['nature', 'minimal', 'architecture', 'ocean', 'night', 'abstract'];
     const st = store.featured;
-
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-accent">${esc(t('featured.eyebrow'))}</span>
           <h1>${esc(t('featured.title'))}</h1>
           <p>${esc(t('featured.desc'))}</p>
         </div>
         <button type="button" class="btn btn-primary" id="feat-refresh">${esc(t('featured.refreshAll'))}</button>
       </div>
-
-      <div class="chip-row" id="feat-chips">
-        ${categories.map((c) => `<button type="button" class="chip ${st.category === c ? 'active' : ''}" data-cat="${c}">${esc(t(`featured.cat.${c}`))}</button>`).join('')}
+      <div class="segmented" id="feat-chips">
+        ${categories.map((c) => `<button type="button" class="seg-btn ${st.category === c ? 'active' : ''}" data-cat="${c}">${esc(t(`featured.cat.${c}`))}</button>`).join('')}
       </div>
-
       <div class="gallery-grid" id="feat-grid"></div>
     `;
 
     const loadGrid = async (reload = false) => {
       const grid = $('#feat-grid');
       if (!grid) return;
-      grid.innerHTML = Array.from({ length: 6 }, () => `<article class="glass-card gallery-item"><div class="gallery-thumb"><div class="skeleton">${esc(t('common.loading'))}</div></div></article>`).join('');
+      grid.innerHTML = Array.from({ length: 6 }, () => `<article class="lg-card gallery-card"><div class="gallery-thumb"><div class="skeleton">${esc(t('common.loading'))}</div></div></article>`).join('');
       const results = [];
       const seen = new Set();
       for (let i = 0; i < 6; i++) {
-        const { ok, data } = await fetchJson(`/api/random?query=${encodeURIComponent(st.category)}&info=true${reload || i > 0 ? '&reload=true' : ''}`);
+        const { ok, data } = await fetchJson(`/api/random?query=${encodeURIComponent(st.category)}&info=true${reload && i === 0 ? '&reload=true' : ''}`);
         if (ok && data.url && !seen.has(data.url)) {
           seen.add(data.url);
           results.push(data);
@@ -376,17 +400,16 @@
       }
       st.items = results;
       if (!results.length) {
-        grid.innerHTML = `<div class="glass-panel">${esc(t('common.noImage'))}</div>`;
+        grid.innerHTML = `<div class="lg-panel">${esc(t('common.noImage'))}</div>`;
         return;
       }
+      setAmbientWallpaper(results[0].url);
       grid.innerHTML = results.map((item, idx) => `
-        <article class="glass-card gallery-item">
-          <div class="gallery-thumb">
-            <img src="${esc(item.url)}" alt="${esc(item.title || st.category)}" loading="lazy">
-          </div>
+        <article class="lg-card interactive gallery-card">
+          <div class="gallery-thumb"><img src="${esc(item.url)}" alt="${esc(item.title || st.category)}" loading="lazy"></div>
           <div class="gallery-foot">
-            <span class="gallery-title">${esc(item.title || item.source)}</span>
-            <div class="row-actions">
+            <span class="gallery-title">${esc(item.author || item.source)}</span>
+            <div class="row">
               <button type="button" class="btn btn-glass btn-sm" data-fcopy="${idx}">${esc(t('common.copy'))}</button>
               <a class="btn btn-glass btn-sm" href="${esc(item.source_url || item.url)}" target="_blank" rel="noopener noreferrer">↗</a>
             </div>
@@ -399,8 +422,8 @@
       const chip = e.target.closest('[data-cat]');
       if (!chip) return;
       st.category = chip.dataset.cat;
-      $$('#feat-chips .chip').forEach((el) => el.classList.toggle('active', el.dataset.cat === st.category));
-      loadGrid(true);
+      $$('#feat-chips .seg-btn').forEach((el) => el.classList.toggle('active', el.dataset.cat === st.category));
+      loadGrid(false);
     });
     $('#feat-refresh')?.addEventListener('click', () => loadGrid(true));
     $('#feat-grid')?.addEventListener('click', (e) => {
@@ -409,7 +432,6 @@
       const item = st.items[Number(btn.dataset.fcopy)];
       if (item?.url) copyText(item.url);
     });
-
     loadGrid(false);
   }
 
@@ -420,28 +442,23 @@
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-ok">${esc(t('daily.eyebrow'))} · ${todayStr}</span>
+          <span class="badge badge-ok">${esc(t('daily.today'))} · ${todayStr}</span>
           <h1>${esc(t('daily.title'))}</h1>
           <p>${esc(t('daily.desc'))}</p>
         </div>
-        <div class="chip-row" id="daily-ori">
-          <button type="button" class="chip ${st.orientation === '' ? 'active' : ''}" data-ori="">${esc(t('common.all'))}</button>
-          <button type="button" class="chip ${st.orientation === 'landscape' ? 'active' : ''}" data-ori="landscape">${esc(t('common.landscape'))}</button>
-          <button type="button" class="chip ${st.orientation === 'portrait' ? 'active' : ''}" data-ori="portrait">${esc(t('common.portrait'))}</button>
+        <div class="segmented" id="daily-ori">
+          <button type="button" class="seg-btn ${st.orientation === '' ? 'active' : ''}" data-ori="">${esc(t('common.all'))}</button>
+          <button type="button" class="seg-btn ${st.orientation === 'landscape' ? 'active' : ''}" data-ori="landscape">${esc(t('common.landscape'))}</button>
+          <button type="button" class="seg-btn ${st.orientation === 'portrait' ? 'active' : ''}" data-ori="portrait">${esc(t('common.portrait'))}</button>
         </div>
       </div>
 
-      <div class="glass-panel">
-        <div class="preview-stage tall" id="daily-stage">
-          <div class="skeleton">${esc(t('common.loading'))}</div>
-        </div>
-        <div class="preview-bar mt-12">
-          <div class="preview-meta" id="daily-meta">
-            <strong>${esc(t('daily.today'))}: ${todayStr}</strong>
-            <span>—</span>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn btn-glass btn-sm" id="daily-copy-img">${esc(t('common.copy'))}</button>
+      <div class="lg-panel stage-card">
+        <div class="stage-frame wide" id="daily-stage"><div class="skeleton">${esc(t('common.loading'))}</div></div>
+        <div class="stage-bar">
+          <div class="stage-meta" id="daily-meta"><strong>${todayStr}</strong><span>—</span></div>
+          <div class="row">
+            <button type="button" class="btn btn-glass btn-sm" id="daily-copy-img">${esc(t('common.copyLink'))}</button>
             <button type="button" class="btn btn-glass btn-sm" id="daily-copy-api">${esc(t('daily.copyDirect'))}</button>
             <a class="btn btn-primary btn-sm" id="daily-open" href="#" target="_blank" rel="noopener noreferrer">${esc(t('common.openOriginal'))}</a>
           </div>
@@ -461,26 +478,21 @@
         return;
       }
       st.current = data;
+      setAmbientWallpaper(data.url);
       if (stage) stage.innerHTML = `<img src="${esc(data.url)}" alt="${esc(data.title || 'Daily wallpaper')}">`;
-      if (meta) {
-        meta.innerHTML = `<strong>${esc(data.title || t('daily.title'))}</strong><span>${esc(data.source)} · ${esc(data.author || 'Unknown')} · ${todayStr}</span>`;
-      }
+      if (meta) meta.innerHTML = `<strong>${esc(data.title || t('daily.title'))}</strong><span>${esc(data.source)} · ${esc(data.author || '')} · ${todayStr}</span>`;
       if (open) open.href = data.source_url || data.url;
     };
 
     $('#daily-ori')?.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-ori]');
-      if (!chip) return;
-      st.orientation = chip.dataset.ori;
-      $$('#daily-ori .chip').forEach((el) => el.classList.toggle('active', el.dataset.ori === st.orientation));
+      const btn = e.target.closest('[data-ori]');
+      if (!btn) return;
+      st.orientation = btn.dataset.ori;
+      $$('#daily-ori .seg-btn').forEach((el) => el.classList.toggle('active', el.dataset.ori === st.orientation));
       loadDaily();
     });
     $('#daily-copy-img')?.addEventListener('click', () => st.current?.url && copyText(st.current.url));
-    $('#daily-copy-api')?.addEventListener('click', () => {
-      const q = st.orientation ? `?orientation=${encodeURIComponent(st.orientation)}` : '';
-      copyText(`${location.origin}/api/daily${q}`);
-    });
-
+    $('#daily-copy-api')?.addEventListener('click', () => copyText(`${location.origin}/api/daily${st.orientation ? `?orientation=${encodeURIComponent(st.orientation)}` : ''}`));
     loadDaily();
   }
 
@@ -490,14 +502,13 @@
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-accent">${esc(t('builder.eyebrow'))}</span>
           <h1>${esc(t('builder.title'))}</h1>
           <p>${esc(t('builder.desc'))}</p>
         </div>
       </div>
 
       <div class="split-grid">
-        <form class="glass-panel stack" id="builder-form">
+        <form class="lg-panel stack" id="builder-form">
           <div class="field">
             <label for="b-ep">${esc(t('builder.endpoint'))}</label>
             <select class="select" id="b-ep" name="endpoint">
@@ -509,7 +520,7 @@
             <label for="b-query">${esc(t('explore.query'))}</label>
             <input class="input" id="b-query" name="query" value="${esc(st.query)}" placeholder="${esc(t('explore.queryPlaceholder'))}">
           </div>
-          <div class="form-grid-2">
+          <div class="grid-2">
             <div class="field">
               <label for="b-source">${esc(t('explore.source'))}</label>
               <select class="select" id="b-source" name="source">
@@ -529,10 +540,10 @@
               </select>
             </div>
           </div>
-          <div class="row-actions">
-            <label class="check-pill"><input type="checkbox" name="info" ${st.info ? 'checked' : ''}><span>${esc(t('builder.info'))}</span></label>
-            <label class="check-pill"><input type="checkbox" name="reload" ${st.reload ? 'checked' : ''}><span>${esc(t('builder.reload'))}</span></label>
-            <label class="check-pill"><input type="checkbox" name="noStore" ${st.noStore ? 'checked' : ''}><span>${esc(t('builder.noStore'))}</span></label>
+          <div class="row">
+            <label class="ios-switch"><input type="checkbox" name="info" ${st.info ? 'checked' : ''}><span>${esc(t('builder.info'))}</span></label>
+            <label class="ios-switch"><input type="checkbox" name="reload" ${st.reload ? 'checked' : ''}><span>${esc(t('builder.reload'))}</span></label>
+            <label class="ios-switch"><input type="checkbox" name="noStore" ${st.noStore ? 'checked' : ''}><span>${esc(t('builder.noStore'))}</span></label>
           </div>
           <div class="field">
             <label for="b-key">${esc(t('builder.apiKey'))}</label>
@@ -541,29 +552,28 @@
         </form>
 
         <div class="stack">
-          <div class="glass-panel stack">
-            <div class="row-actions">
+          <div class="lg-panel stack">
+            <div class="row-between">
               <strong>${esc(t('builder.generated'))}</strong>
-              <button type="button" class="btn btn-glass btn-sm" id="b-copy-url">${esc(t('common.copy'))}</button>
-              <button type="button" class="btn btn-primary btn-sm" id="b-test">${esc(t('builder.testBtn'))}</button>
+              <div class="row">
+                <button type="button" class="btn btn-glass btn-sm" id="b-copy-url">${esc(t('common.copy'))}</button>
+                <button type="button" class="btn btn-primary btn-sm" id="b-test">${esc(t('builder.testBtn'))}</button>
+              </div>
             </div>
             <div class="code-box" id="b-url-out"></div>
-
-            <div class="chip-row" id="b-snip-tabs">
-              <button type="button" class="chip ${st.snippetTab === 'curl' ? 'active' : ''}" data-snip="curl">cURL</button>
-              <button type="button" class="chip ${st.snippetTab === 'js' ? 'active' : ''}" data-snip="js">Fetch JS</button>
-              <button type="button" class="chip ${st.snippetTab === 'html' ? 'active' : ''}" data-snip="html">HTML</button>
-              <button type="button" class="chip ${st.snippetTab === 'md' ? 'active' : ''}" data-snip="md">Markdown</button>
+            <div class="segmented" id="b-snip-tabs">
+              <button type="button" class="seg-btn ${st.snippetTab === 'curl' ? 'active' : ''}" data-snip="curl">cURL</button>
+              <button type="button" class="seg-btn ${st.snippetTab === 'js' ? 'active' : ''}" data-snip="js">Fetch JS</button>
+              <button type="button" class="seg-btn ${st.snippetTab === 'html' ? 'active' : ''}" data-snip="html">HTML</button>
+              <button type="button" class="seg-btn ${st.snippetTab === 'md' ? 'active' : ''}" data-snip="md">Markdown</button>
             </div>
             <div class="code-box" id="b-snip-out"></div>
-            <div class="row-actions">
-              <button type="button" class="btn btn-glass btn-sm" id="b-copy-snip">${esc(t('common.copy'))}</button>
-            </div>
+            <div class="row"><button type="button" class="btn btn-glass btn-sm" id="b-copy-snip">${esc(t('common.copy'))}</button></div>
           </div>
 
-          <div class="glass-panel stack ${st.lastJson ? '' : 'hidden'}" id="b-res-panel">
+          <div class="lg-panel stack ${st.lastJson ? '' : 'hidden'}" id="b-res-panel">
             <strong>${esc(t('builder.response'))}</strong>
-            <div class="preview-stage ${st.lastImage ? '' : 'hidden'}" id="b-res-img"></div>
+            <div class="stage-frame ${st.lastImage ? '' : 'hidden'}" id="b-res-img"></div>
             <div class="code-box" id="b-res-json"></div>
           </div>
         </div>
@@ -575,8 +585,7 @@
       if (st.endpoint === '/api/random' && st.query) u.searchParams.set('query', st.query);
       if (st.endpoint === '/api/random' && st.source && st.source !== 'random') u.searchParams.set('source', st.source);
       if (st.orientation) u.searchParams.set('orientation', st.orientation);
-      const useInfo = forceInfo === null ? st.info : forceInfo;
-      if (useInfo) u.searchParams.set('info', 'true');
+      if (forceInfo === null ? st.info : forceInfo) u.searchParams.set('info', 'true');
       if (st.reload) u.searchParams.set('reload', 'true');
       if (st.noStore) u.searchParams.set('noStore', 'true');
       return u.toString();
@@ -585,26 +594,20 @@
     const makeSnippet = () => {
       const url = makeUrl();
       const imgUrl = makeUrl(false);
-      if (st.snippetTab === 'curl') {
-        return st.apiKey
-          ? `curl -H "X-API-Key: ${st.apiKey}" \\\n  "${url}"`
-          : `curl "${url}"`;
-      }
+      if (st.snippetTab === 'curl') return st.apiKey ? `curl -H "X-API-Key: ${st.apiKey}" \\\n  "${url}"` : `curl "${url}"`;
       if (st.snippetTab === 'js') {
         const hdr = st.apiKey ? `, {\n  headers: { 'X-API-Key': '${st.apiKey}' }\n}` : '';
-        return `const res = await fetch('${url}'${hdr});\nconst data = await res.json();\nconsole.log(data);`;
+        return `const res = await fetch('${url}'${hdr});\nconst data = await res.json();`;
       }
-      if (st.snippetTab === 'html') {
-        return `<img src="${imgUrl}" alt="OmniWall wallpaper" loading="lazy" />`;
-      }
-      return `![OmniWall](${imgUrl})`;
+      if (st.snippetTab === 'html') return `<img src="${imgUrl}" alt="Wallpaper" loading="lazy" />`;
+      return `![Wallpaper](${imgUrl})`;
     };
 
-    const syncOutput = () => {
-      const urlOut = $('#b-url-out');
-      const snipOut = $('#b-snip-out');
-      if (urlOut) urlOut.textContent = makeUrl();
-      if (snipOut) snipOut.textContent = makeSnippet();
+    const sync = () => {
+      const uo = $('#b-url-out');
+      const so = $('#b-snip-out');
+      if (uo) uo.textContent = makeUrl();
+      if (so) so.textContent = makeSnippet();
     };
 
     const readForm = () => {
@@ -619,7 +622,7 @@
       st.reload = Boolean(f.get('reload'));
       st.noStore = Boolean(f.get('noStore'));
       st.apiKey = String(f.get('apiKey') || '').trim();
-      syncOutput();
+      sync();
     };
 
     $('#builder-form')?.addEventListener('input', readForm);
@@ -628,8 +631,8 @@
       const btn = e.target.closest('[data-snip]');
       if (!btn) return;
       st.snippetTab = btn.dataset.snip;
-      $$('#b-snip-tabs .chip').forEach((el) => el.classList.toggle('active', el.dataset.snip === st.snippetTab));
-      syncOutput();
+      $$('#b-snip-tabs .seg-btn').forEach((el) => el.classList.toggle('active', el.dataset.snip === st.snippetTab));
+      sync();
     });
     $('#b-copy-url')?.addEventListener('click', () => copyText(makeUrl()));
     $('#b-copy-snip')?.addEventListener('click', () => copyText(makeSnippet()));
@@ -641,21 +644,19 @@
         const { data } = await fetchJson(makeUrl(true), { headers });
         st.lastJson = JSON.stringify(data, null, 2);
         st.lastImage = data.url || '';
-        const panel = $('#b-res-panel');
+        $('#b-res-panel')?.classList.remove('hidden');
         const imgBox = $('#b-res-img');
-        const jsonBox = $('#b-res-json');
-        panel?.classList.remove('hidden');
         if (imgBox) {
           imgBox.classList.toggle('hidden', !st.lastImage);
           if (st.lastImage) imgBox.innerHTML = `<img src="${esc(st.lastImage)}" alt="Preview">`;
         }
-        if (jsonBox) jsonBox.textContent = st.lastJson;
+        const jb = $('#b-res-json');
+        if (jb) jb.textContent = st.lastJson;
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = t('builder.testBtn'); }
       }
     });
-
-    syncOutput();
+    sync();
   }
 
   /* ===================== PAGE: DOCS ===================== */
@@ -664,35 +665,29 @@
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-accent">${esc(t('docs.eyebrow'))}</span>
           <h1>${esc(t('docs.title'))}</h1>
           <p>${esc(t('docs.desc'))}</p>
         </div>
       </div>
 
-      <div class="stack">
-        <section class="glass-panel stack">
-          <h2>${esc(t('docs.endpointsTitle'))}</h2>
+      <div class="stack-lg">
+        <section class="lg-panel stack">
+          <strong>${esc(t('docs.endpointsTitle'))}</strong>
           <div class="code-box">GET ${esc(base)}/api/random?query=nature&amp;source=pixabay&amp;info=true
 GET ${esc(base)}/api/daily?orientation=landscape&amp;info=true
 GET ${esc(base)}/healthz</div>
         </section>
 
-        <section class="glass-panel stack">
-          <h2>${esc(t('docs.paramsTitle'))}</h2>
-          <div class="table-scroll">
+        <section class="lg-panel stack">
+          <strong>${esc(t('docs.paramsTitle'))}</strong>
+          <div class="table-wrap">
             <table class="glass-table">
-              <thead>
-                <tr>
-                  <th>${esc(t('docs.col.param'))}</th>
-                  <th>${esc(t('docs.col.default'))}</th>
-                  <th>${esc(t('docs.col.desc'))}</th>
-                </tr>
-              </thead>
+              <thead><tr><th>${esc(t('docs.col.param'))}</th><th>${esc(t('docs.col.default'))}</th><th>${esc(t('docs.col.desc'))}</th></tr></thead>
               <tbody>
                 <tr><td><code>query</code></td><td><code>wallpaper</code></td><td>${esc(t('docs.p.query'))}</td></tr>
                 <tr><td><code>source</code></td><td><code>random</code></td><td>${esc(t('docs.p.source'))}</td></tr>
                 <tr><td><code>orientation</code></td><td><code>""</code></td><td>${esc(t('docs.p.orientation'))}</td></tr>
+                <tr><td><code>preset</code></td><td><code>""</code></td><td>${esc(t('docs.p.preset'))}</td></tr>
                 <tr><td><code>info</code></td><td><code>false</code></td><td>${esc(t('docs.p.info'))}</td></tr>
                 <tr><td><code>reload</code></td><td><code>false</code></td><td>${esc(t('docs.p.reload'))}</td></tr>
                 <tr><td><code>noStore</code></td><td><code>false</code></td><td>${esc(t('docs.p.noStore'))}</td></tr>
@@ -702,19 +697,17 @@ GET ${esc(base)}/healthz</div>
         </section>
 
         <div class="split-grid">
-          <section class="glass-panel stack">
-            <h2>${esc(t('docs.authTitle'))}</h2>
+          <section class="lg-panel stack">
+            <strong>${esc(t('docs.authTitle'))}</strong>
             <p class="soft">${esc(t('docs.authDesc'))}</p>
             <div class="code-box">curl -H "X-API-Key: owk_your_key" \\
   "${esc(base)}/api/random?info=true"</div>
           </section>
-
-          <section class="glass-panel stack">
-            <h2>${esc(t('docs.deployTitle'))}</h2>
+          <section class="lg-panel stack">
+            <strong>${esc(t('docs.deployTitle'))}</strong>
             <p class="soft">${esc(t('docs.deployDesc'))}</p>
-            <div class="code-box">chmod +x install.sh deploy.sh
-./install.sh          # 交互式安装与管理
-./install.sh --update # 一键拉取更新并清理 &lt;none&gt; 镜像</div>
+            <div class="code-box">./install.sh          # 交互式安装与管理
+./install.sh --update # 一键更新并清理 &lt;none&gt; 镜像</div>
           </section>
         </div>
       </div>
@@ -722,25 +715,48 @@ GET ${esc(base)}/healthz</div>
   }
 
   /* ===================== PAGE: FEEDBACK ===================== */
+  function loadTurnstileScript() {
+    if (window.turnstile) return Promise.resolve();
+    return new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true;
+      s.defer = true;
+      s.onload = resolve;
+      s.onerror = resolve;
+      document.head.appendChild(s);
+    });
+  }
+
   function renderFeedback(view) {
+    const capMode = store.pub.captchaProvider || 'none';
+    const tsSiteKey = store.pub.turnstileSiteKey || '';
+    let turnstileToken = '';
+    let widgetId = null;
+
     view.innerHTML = `
       <div class="page-head">
         <div>
-          <span class="tag tag-accent">${esc(t('feedback.eyebrow'))}</span>
           <h1>${esc(t('feedback.title'))}</h1>
           <p>${esc(t('feedback.desc'))}</p>
         </div>
       </div>
 
-      <form class="glass-panel stack" id="feedback-form">
-        <div class="field">
-          <label for="fb-type">${esc(t('feedback.type'))}</label>
-          <select class="select" id="fb-type" name="type">
-            <option value="bug">${esc(t('feedback.t.bug'))}</option>
-            <option value="feature">${esc(t('feedback.t.feature'))}</option>
-            <option value="security">${esc(t('feedback.t.security'))}</option>
-            <option value="other">${esc(t('feedback.t.other'))}</option>
-          </select>
+      <form class="lg-panel stack" id="feedback-form">
+        <div class="grid-2">
+          <div class="field">
+            <label for="fb-type">${esc(t('feedback.type'))}</label>
+            <select class="select" id="fb-type" name="type">
+              <option value="bug">${esc(t('feedback.t.bug'))}</option>
+              <option value="feature">${esc(t('feedback.t.feature'))}</option>
+              <option value="security">${esc(t('feedback.t.security'))}</option>
+              <option value="other">${esc(t('feedback.t.other'))}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fb-contact">${esc(t('feedback.contact'))}</label>
+            <input class="input" id="fb-contact" name="contact" maxlength="200" placeholder="${esc(t('feedback.contactPlaceholder'))}">
+          </div>
         </div>
         <div class="field">
           <label for="fb-title">${esc(t('feedback.subject'))}</label>
@@ -750,22 +766,47 @@ GET ${esc(base)}/healthz</div>
           <label for="fb-content">${esc(t('feedback.content'))}</label>
           <textarea class="textarea" id="fb-content" name="content" maxlength="2000" required placeholder="${esc(t('feedback.contentPlaceholder'))}"></textarea>
         </div>
-        <div class="field">
-          <label for="fb-contact">${esc(t('feedback.contact'))}</label>
-          <input class="input" id="fb-contact" name="contact" maxlength="200" placeholder="${esc(t('feedback.contactPlaceholder'))}">
-        </div>
-        <div class="row-actions">
+        ${capMode === 'turnstile' && tsSiteKey ? `
+          <div class="field">
+            <label>${esc(t('feedback.captcha'))} (Cloudflare Turnstile)</label>
+            <div id="ts-widget-host"></div>
+          </div>
+        ` : capMode === 'cap' ? `
+          <div class="field">
+            <label for="fb-cap">${esc(t('feedback.captcha'))} (CAP)</label>
+            <input class="input" id="fb-cap" name="captchaToken" required placeholder="${esc(t('feedback.capTokenPlaceholder'))}">
+          </div>
+        ` : ''}
+        <div class="row">
           <button type="submit" class="btn btn-primary" id="fb-submit">${esc(t('feedback.submit'))}</button>
         </div>
       </form>
     `;
 
+    if (capMode === 'turnstile' && tsSiteKey) {
+      loadTurnstileScript().then(() => {
+        const host = $('#ts-widget-host');
+        if (host && window.turnstile) {
+          widgetId = window.turnstile.render(host, {
+            sitekey: tsSiteKey,
+            theme: store.theme,
+            callback: (token) => { turnstileToken = token; },
+            'expired-callback': () => { turnstileToken = ''; }
+          });
+        }
+      });
+    }
+
     $('#feedback-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target));
+      if (capMode === 'turnstile' && tsSiteKey) {
+        if (!turnstileToken) { toast(t('feedback.captchaMissing'), 'err'); return; }
+        body.turnstileToken = turnstileToken;
+      }
       const btn = $('#fb-submit');
       if (btn) btn.disabled = true;
       try {
-        const body = Object.fromEntries(new FormData(e.target));
         const { ok, data } = await fetchJson('/api/feedback', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -773,29 +814,32 @@ GET ${esc(base)}/healthz</div>
         });
         if (!ok) {
           toast(data.error || 'Submit failed', 'err');
+          if (widgetId !== null && window.turnstile) window.turnstile.reset(widgetId);
           return;
         }
         toast(`${t('feedback.success')}${data.id}`, 'ok');
         e.target.reset();
+        turnstileToken = '';
+        if (widgetId !== null && window.turnstile) window.turnstile.reset(widgetId);
       } finally {
         if (btn) btn.disabled = false;
       }
     });
   }
 
-  /* ===================== PAGE: ADMIN ===================== */
+  /* ===================== PAGE: ADMIN (macOS SETTINGS WORKSPACE) ===================== */
   function renderAdmin() {
     const view = $('#app-view');
     if (!view) return;
     if (!store.admin.authenticated) {
       view.innerHTML = `
-        <div class="login-wrap glass-panel stack">
+        <div class="login-shell lg-panel stack">
+          <div class="login-icon">${ICONS.lock}</div>
           <div>
-            <span class="tag tag-accent">${esc(t('admin.eyebrow'))}</span>
-            <h1 class="mt-12">${esc(t('admin.loginTitle'))}</h1>
-            <p class="soft">${esc(t('admin.loginDesc'))}</p>
+            <h1 class="section-title">${esc(t('admin.loginTitle'))}</h1>
+            <p class="section-sub">${esc(t('admin.loginDesc'))}</p>
           </div>
-          <form class="stack" id="admin-login-form">
+          <form class="stack mt-8" id="admin-login-form">
             <div class="field">
               <label for="ad-user">${esc(t('admin.username'))}</label>
               <input class="input" id="ad-user" name="username" autocomplete="username" required>
@@ -827,7 +871,7 @@ GET ${esc(base)}/healthz</div>
               store.admin.needTotp = true;
               $('#ad-totp-wrap')?.classList.remove('hidden');
               $('#ad-totp')?.focus();
-              toast(data.error === 'totp_required' ? t('admin.totpRequired') : (data.error || 'Invalid TOTP'), 'err');
+              toast(data.error === 'totp_required' ? t('admin.totpRequired') : (data.error || 'Invalid 2FA code'), 'err');
               return;
             }
             toast(data.message || data.error || 'Login failed', 'err');
@@ -848,29 +892,44 @@ GET ${esc(base)}/healthz</div>
       return;
     }
 
-    const tabs = ['overview', 'settings', 'keys', 'sources', 'presets', 'feedback', 'notifications', 'security'];
+    const navGroups = [
+      { label: 'admin.grp.overview', items: [{ id: 'overview', icon: 'grid' }] },
+      { label: 'admin.grp.core', items: [{ id: 'providers', icon: 'image' }, { id: 'captcha', icon: 'shield' }, { id: 'notifications', icon: 'bell' }] },
+      { label: 'admin.grp.content', items: [{ id: 'keys', icon: 'key' }, { id: 'presets', icon: 'sliders' }, { id: 'feedback', icon: 'inbox' }] },
+      { label: 'admin.grp.system', items: [{ id: 'system', icon: 'lock' }] }
+    ];
+
+    const initial = (store.admin.username || 'A').slice(0, 1).toUpperCase();
     view.innerHTML = `
-      <div class="page-head">
-        <div>
-          <span class="tag tag-ok">${esc(t('admin.eyebrow'))} · ${esc(store.admin.username)}</span>
-          <h1>${esc(t('admin.title'))}</h1>
-        </div>
-        <div class="row-actions">
-          <button type="button" class="btn btn-glass btn-sm" id="ad-refresh">${esc(t('common.reload'))}</button>
-          <button type="button" class="btn btn-danger btn-sm" id="ad-logout">${esc(t('admin.logout'))}</button>
-        </div>
-      </div>
-
-      <div class="admin-tabs" id="ad-tabs">
-        ${tabs.map((tab) => `<button type="button" class="chip ${store.admin.tab === tab ? 'active' : ''}" data-atab="${tab}">${esc(t(`admin.tab.${tab}`))}</button>`).join('')}
-      </div>
-
-      <div id="ad-body" class="glass-panel stack">
-        <div class="muted">${esc(t('common.loading'))}</div>
+      <div class="admin-workspace">
+        <aside class="lg-panel admin-sidebar">
+          <div class="sidebar-profile">
+            <div class="avatar-orb">${esc(initial)}</div>
+            <div>
+              <strong>${esc(store.admin.username)}</strong>
+              <small>${esc(t('admin.console'))}</small>
+            </div>
+          </div>
+          ${navGroups.map((g) => `
+            <div class="sidebar-group-label">${esc(t(g.label))}</div>
+            <div class="side-nav">
+              ${g.items.map((it) => `
+                <button type="button" class="side-btn ${store.admin.tab === it.id ? 'active' : ''}" data-atab="${it.id}">
+                  ${ICONS[it.icon]}<span>${esc(t(`admin.tab.${it.id}`))}</span>
+                </button>
+              `).join('')}
+            </div>
+          `).join('')}
+          <div class="sidebar-foot">
+            <button type="button" class="btn btn-danger btn-sm w-full" id="ad-logout">${esc(t('admin.logout'))}</button>
+          </div>
+        </aside>
+        <section class="admin-main" id="ad-body">
+          <div class="lg-panel muted">${esc(t('common.loading'))}</div>
+        </section>
       </div>
     `;
 
-    $('#ad-refresh')?.addEventListener('click', () => loadAdminTab(store.admin.tab));
     $('#ad-logout')?.addEventListener('click', async () => {
       try { await adminApi('/api/admin/logout', { method: 'POST' }); } catch {}
       store.admin.authenticated = false;
@@ -878,15 +937,23 @@ GET ${esc(base)}/healthz</div>
       toast(t('admin.signedOut'), 'ok');
       renderAdmin();
     });
-    $('#ad-tabs')?.addEventListener('click', (e) => {
+
+    view.querySelector('.admin-sidebar')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-atab]');
       if (!btn) return;
       store.admin.tab = btn.dataset.atab;
-      $$('#ad-tabs .chip').forEach((el) => el.classList.toggle('active', el.dataset.atab === store.admin.tab));
+      $$('.side-btn').forEach((el) => el.classList.toggle('active', el.dataset.atab === store.admin.tab));
       loadAdminTab(store.admin.tab);
     });
 
     loadAdminTab(store.admin.tab);
+  }
+
+  function statusBadgeFor(meta, free = false) {
+    if (meta?.source === 'environment') return `<span class="badge badge-blue">${esc(t('admin.src.env'))}</span>`;
+    if (meta?.configured) return `<span class="badge badge-ok">${esc(t('admin.src.configured'))}</span>`;
+    if (free) return `<span class="badge badge-ok">${esc(t('admin.src.free'))}</span>`;
+    return `<span class="badge">${esc(t('admin.src.unset'))}</span>`;
   }
 
   async function loadAdminTab(tab) {
@@ -894,44 +961,67 @@ GET ${esc(base)}/healthz</div>
     if (!body) return;
     body.onclick = null;
     body.onchange = null;
-    body.innerHTML = `<div class="muted">${esc(t('common.loading'))}</div>`;
+    body.innerHTML = `<div class="lg-panel muted">${esc(t('common.loading'))}</div>`;
+
     try {
+      /* ---- OVERVIEW ---- */
       if (tab === 'overview') {
-        const [s, h, k, fb, ep] = await Promise.all([
-          adminApi('/api/admin/settings'),
+        const [h, k, fb, pr, ep] = await Promise.all([
           adminApi('/api/admin/sources/health'),
           adminApi('/api/admin/api-keys'),
           adminApi('/api/admin/feedback'),
+          adminApi('/api/admin/presets'),
           adminApi('/api/admin/entrypoint')
         ]);
         const fullEp = ep.available && ep.path ? `${location.origin}${ep.path}` : '';
         body.innerHTML = `
-          <div class="stat-grid">
-            <div class="stat-card"><strong>${h.sources.length}</strong><span>${esc(t('admin.stat.sources'))}</span></div>
-            <div class="stat-card"><strong>${k.apiKeys.length}</strong><span>${esc(t('admin.stat.keys'))}</span></div>
-            <div class="stat-card"><strong>${fb.feedback.length}</strong><span>${esc(t('admin.stat.feedback'))}</span></div>
-            <div class="stat-card"><strong>${Object.keys(s.settings).length}</strong><span>${esc(t('admin.stat.settings'))}</span></div>
-          </div>
-          <div class="stack">
-            <strong>${esc(t('admin.entrypoint'))}</strong>
-            <div class="code-box" id="ep-box">${esc(fullEp || t('admin.entrypointHidden'))}</div>
-            <div class="row-actions">
-              <button type="button" class="btn btn-glass btn-sm" id="ep-copy" ${fullEp ? '' : 'disabled'}>${esc(t('common.copy'))}</button>
-              <button type="button" class="btn btn-primary btn-sm" id="ep-rotate">${esc(t('admin.rotateEntry'))}</button>
-              <button type="button" class="btn btn-danger btn-sm" id="ov-clear">${esc(t('admin.clearCache'))}</button>
+          <div class="lg-panel stack">
+            <div class="row-between">
+              <div>
+                <h2 class="section-title">${esc(t('admin.tab.overview'))}</h2>
+                <p class="section-sub">${esc(store.pub.siteName || 'OmniWall')}</p>
+              </div>
+              <button type="button" class="btn btn-glass btn-sm" id="ov-refresh">${esc(t('common.reload'))}</button>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-tile"><strong>${h.sources.length}</strong><span>${esc(t('admin.stat.sources'))}</span></div>
+              <div class="stat-tile"><strong>${k.apiKeys.length}</strong><span>${esc(t('admin.stat.keys'))}</span></div>
+              <div class="stat-tile"><strong>${fb.feedback.length}</strong><span>${esc(t('admin.stat.feedback'))}</span></div>
+              <div class="stat-tile"><strong>${pr.presets.length}</strong><span>${esc(t('admin.stat.presets'))}</span></div>
             </div>
           </div>
+
+          <div class="lg-panel stack">
+            <div>
+              <strong>${esc(t('admin.entrypoint'))}</strong>
+              <p class="section-sub mt-8">${esc(t('admin.entrypointDesc'))}</p>
+            </div>
+            <div class="code-box" id="ep-box">${esc(fullEp || t('admin.entrypointHidden'))}</div>
+            <div class="row">
+              <button type="button" class="btn btn-glass btn-sm" id="ep-copy" ${fullEp ? '' : 'disabled'}>${esc(t('common.copy'))}</button>
+              <button type="button" class="btn btn-primary btn-sm" id="ep-rotate">${esc(t('admin.rotateEntry'))}</button>
+            </div>
+          </div>
+
+          <div class="lg-panel row-between">
+            <div>
+              <strong>${esc(t('admin.clearCache'))}</strong>
+              <p class="section-sub mt-8">${esc(t('admin.clearCacheDesc'))}</p>
+            </div>
+            <button type="button" class="btn btn-danger btn-sm" id="ov-clear">${esc(t('admin.clearCache'))}</button>
+          </div>
         `;
-        let currentEpUrl = fullEp;
-        $('#ep-copy')?.addEventListener('click', () => currentEpUrl && copyText(currentEpUrl));
+        let currentEp = fullEp;
+        $('#ov-refresh')?.addEventListener('click', () => loadAdminTab('overview'));
+        $('#ep-copy')?.addEventListener('click', () => currentEp && copyText(currentEp));
         $('#ep-rotate')?.addEventListener('click', async () => {
           try {
             const next = await adminApi('/api/admin/entrypoint/rotate', { method: 'POST' });
-            currentEpUrl = `${location.origin}${next.path}`;
+            currentEp = `${location.origin}${next.path}`;
             const box = $('#ep-box');
-            if (box) box.textContent = currentEpUrl;
-            const copyBtn = $('#ep-copy');
-            if (copyBtn) copyBtn.disabled = false;
+            if (box) box.textContent = currentEp;
+            const cb = $('#ep-copy');
+            if (cb) cb.disabled = false;
             history.replaceState({}, '', next.path);
             toast(t('admin.rotated'), 'ok');
           } catch (err) { toast(err.message, 'err'); }
@@ -945,94 +1035,377 @@ GET ${esc(base)}/healthz</div>
         return;
       }
 
-      if (tab === 'settings') {
-        const d = await adminApi('/api/admin/settings');
-        const duration = d.settings.adminPathDurationSeconds ?? 86400;
-        const fieldsHtml = Object.entries(d.config || {}).map(([k, v]) => `
-          <div class="field">
-            <label>${esc(v.label)} <span class="tag">${esc(v.source)}</span></label>
-            <input class="input" name="cfg-${esc(k)}" type="${v.secret ? 'password' : 'text'}" placeholder="${esc(v.configured ? t('admin.configuredKeep') : t('admin.notConfigured'))}" autocomplete="off">
-          </div>
-        `).join('');
+      /* ---- IMAGE PROVIDERS ---- */
+      if (tab === 'providers') {
+        const { config } = await adminApi('/api/admin/config');
+        const cards = [
+          { id: 'pixabay', name: 'Pixabay', keyField: 'pixabayApiKey', desc: t('admin.src.pixabayDesc'), free: false },
+          { id: 'unsplash', name: 'Unsplash', keyField: 'unsplashAccessKey', desc: t('admin.src.unsplashDesc'), free: false },
+          { id: 'pexels', name: 'Pexels', keyField: 'pexelsApiKey', desc: t('admin.src.pexelsDesc'), free: false },
+          { id: 'bing', name: 'Bing', keyField: 'bingApiKey', urlField: 'bingApiUrl', desc: t('admin.src.bingDesc'), free: true }
+        ];
         body.innerHTML = `
-          <form class="stack" id="ad-cfg-form">
-            <h3>${esc(t('admin.runtimeSecrets'))}</h3>
-            <p class="soft">${esc(t('admin.runtimeHint'))}</p>
-            <div class="form-grid-2">${fieldsHtml}</div>
-            <div class="row-actions"><button type="submit" class="btn btn-primary">${esc(t('admin.saveConfig'))}</button></div>
-          </form>
-          <hr class="hidden">
-          <form class="stack mt-18" id="ad-set-form">
-            <h3>${esc(t('admin.generalSettings'))}</h3>
-            <div class="field">
-              <label>${esc(t('admin.durationLabel'))}</label>
-              <input class="input" name="adminPathDurationSeconds" type="number" min="300" max="31536000" step="1" value="${esc(duration)}" required>
+          <div class="lg-panel stack">
+            <div>
+              <h2 class="section-title">${esc(t('admin.providersTitle'))}</h2>
+              <p class="section-sub">${esc(t('admin.providersDesc'))}</p>
             </div>
-            <div class="field">
-              <label>${esc(t('admin.jsonSettings'))}</label>
-              <textarea class="textarea code-area" name="json">${esc(JSON.stringify(d.settings, null, 2))}</textarea>
+            <div class="grid-2">
+              ${cards.map((c) => {
+                const m = config[c.keyField] || {};
+                const um = c.urlField ? (config[c.urlField] || {}) : null;
+                const locked = m.source === 'environment';
+                return `
+                  <form class="provider-card" data-prov-form="${c.id}">
+                    <div class="provider-head">
+                      <strong>${c.name}</strong>
+                      ${statusBadgeFor(m, c.free)}
+                    </div>
+                    <p class="provider-desc">${esc(c.desc)}</p>
+                    <div class="field">
+                      <label>${esc(m.label || 'API Key')}</label>
+                      <input class="input" name="${c.keyField}" type="password" autocomplete="off" ${locked ? 'disabled' : ''} placeholder="${esc(locked ? t('common.envLocked') : (m.configured ? t('admin.src.keepHint') : t('admin.src.enterKey')))}">
+                    </div>
+                    ${c.urlField ? `
+                      <div class="field">
+                        <label>${esc(t('admin.src.bingUrlLabel'))}</label>
+                        <input class="input" name="${c.urlField}" type="url" value="${esc(um?.value || '')}" ${um?.source === 'environment' ? 'disabled' : ''} placeholder="https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=en-US">
+                      </div>
+                    ` : ''}
+                    <div class="row">
+                      <button type="submit" class="btn btn-primary btn-sm" ${locked && (!um || um.source === 'environment') ? 'disabled' : ''}>${esc(t('common.save'))}</button>
+                      <button type="button" class="btn btn-glass btn-sm" data-test-src="${c.id}">${esc(t('admin.testSource'))}</button>
+                    </div>
+                  </form>
+                `;
+              }).join('')}
             </div>
-            <div class="row-actions"><button type="submit" class="btn btn-glass">${esc(t('admin.saveSettings'))}</button></div>
-          </form>
+          </div>
         `;
-        $('#ad-cfg-form')?.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          try {
-            const config = {};
-            for (const [k, v] of new FormData(e.target).entries()) {
-              if (k.startsWith('cfg-') && String(v).trim()) config[k.slice(4)] = String(v).trim();
-            }
-            await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config }) });
-            toast(t('admin.saved'), 'ok');
-            loadAdminTab('settings');
-          } catch (err) { toast(err.message, 'err'); }
+
+        $$('[data-prov-form]', body).forEach((form) => {
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const payload = {};
+              for (const [k, v] of new FormData(form).entries()) {
+                const val = String(v).trim();
+                if (k === 'bingApiUrl' || val) payload[k] = val;
+              }
+              if (!Object.keys(payload).length) { toast(t('admin.saved'), 'ok'); return; }
+              await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config: payload }) });
+              toast(t('admin.saved'), 'ok');
+              loadAdminTab('providers');
+            } catch (err) { toast(err.message, 'err'); }
+          });
         });
-        $('#ad-set-form')?.addEventListener('submit', async (e) => {
-          e.preventDefault();
+
+        body.onclick = async (e) => {
+          const btn = e.target.closest('[data-test-src]');
+          if (!btn) return;
+          btn.disabled = true;
           try {
-            const f = new FormData(e.target);
-            let settings;
-            try { settings = JSON.parse(String(f.get('json') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
-            settings.adminPathDurationSeconds = Number(f.get('adminPathDurationSeconds'));
-            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings }) });
-            toast(t('admin.saved'), 'ok');
-            loadAdminTab('settings');
-          } catch (err) { toast(err.message, 'err'); }
-        });
+            const { ok, data } = await fetchJson(`/api/random?source=${encodeURIComponent(btn.dataset.testSrc)}&info=true&reload=true`);
+            toast(ok && data.url ? `${btn.dataset.testSrc}: ${t('admin.sourceOk')}` : `${btn.dataset.testSrc}: ${data.error || 'failed'}`, ok ? 'ok' : 'err');
+          } finally { btn.disabled = false; }
+        };
         return;
       }
 
+      /* ---- CAPTCHA (WITH BOTH TURNSTILE SITE KEY + SECRET KEY!) ---- */
+      if (tab === 'captcha') {
+        const { config } = await adminApi('/api/admin/config');
+        let selected = (config.captchaProvider?.value || store.pub.captchaProvider || 'none').toLowerCase();
+        if (!['none', 'turnstile', 'cap'].includes(selected)) selected = 'none';
+        const provLocked = config.captchaProvider?.source === 'environment';
+
+        const drawCaptcha = () => {
+          const tsSite = config.turnstileSiteKey || {};
+          const tsSec = config.turnstileSecret || {};
+          const capUrl = config.capServerUrl || {};
+          const capPath = config.capVerifyPath || {};
+          const capSec = config.capSecret || {};
+
+          body.innerHTML = `
+            <form class="lg-panel stack-lg" id="cap-form">
+              <div>
+                <h2 class="section-title">${esc(t('admin.captchaTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.captchaDesc'))}</p>
+              </div>
+
+              <div class="stack">
+                <div class="segmented" id="cap-seg">
+                  <button type="button" class="seg-btn ${selected === 'none' ? 'active' : ''}" data-cprov="none" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.none'))}</button>
+                  <button type="button" class="seg-btn ${selected === 'turnstile' ? 'active' : ''}" data-cprov="turnstile" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.turnstile'))}</button>
+                  <button type="button" class="seg-btn ${selected === 'cap' ? 'active' : ''}" data-cprov="cap" ${provLocked ? 'disabled' : ''}>${esc(t('admin.captcha.cap'))}</button>
+                </div>
+                ${provLocked ? `<span class="field-hint">${esc(t('common.envLocked'))}</span>` : ''}
+              </div>
+
+              ${selected === 'none' ? `
+                <div class="callout">${esc(t('admin.captcha.noneHint'))}</div>
+              ` : selected === 'turnstile' ? `
+                <div class="grid-2">
+                  <div class="field">
+                    <label>${esc(t('admin.captcha.tsSiteKey'))} ${statusBadgeFor(tsSite)}</label>
+                    <input class="input" name="turnstileSiteKey" value="${esc(tsSite.value || '')}" ${tsSite.source === 'environment' ? 'disabled' : ''} placeholder="0x4AAAAAAA...">
+                    <span class="field-hint">${esc(t('admin.captcha.tsSiteKeyHint'))}</span>
+                  </div>
+                  <div class="field">
+                    <label>${esc(t('admin.captcha.tsSecret'))} ${statusBadgeFor(tsSec)}</label>
+                    <input class="input" name="turnstileSecret" type="password" autocomplete="off" ${tsSec.source === 'environment' ? 'disabled' : ''} placeholder="${esc(tsSec.configured ? t('admin.src.keepHint') : '0x4AAAAAAA...')}">
+                    <span class="field-hint">${esc(t('admin.captcha.tsSecretHint'))}</span>
+                  </div>
+                </div>
+              ` : `
+                <div class="grid-2">
+                  <div class="field">
+                    <label>${esc(t('admin.captcha.capUrl'))} ${statusBadgeFor(capUrl)}</label>
+                    <input class="input" name="capServerUrl" type="url" value="${esc(capUrl.value || '')}" ${capUrl.source === 'environment' ? 'disabled' : ''} placeholder="https://captcha.example.com">
+                  </div>
+                  <div class="field">
+                    <label>${esc(t('admin.captcha.capPath'))}</label>
+                    <input class="input" name="capVerifyPath" value="${esc(capPath.value || '/verify')}" ${capPath.source === 'environment' ? 'disabled' : ''} placeholder="/verify">
+                  </div>
+                </div>
+                <div class="field">
+                  <label>${esc(t('admin.captcha.capSecret'))} ${statusBadgeFor(capSec)}</label>
+                  <input class="input" name="capSecret" type="password" autocomplete="off" ${capSec.source === 'environment' ? 'disabled' : ''} placeholder="${esc(capSec.configured ? t('admin.src.keepHint') : 'secret...')}">
+                </div>
+              `}
+
+              <div class="row">
+                <button type="submit" class="btn btn-primary">${esc(t('common.save'))}</button>
+              </div>
+            </form>
+          `;
+
+          $('#cap-seg')?.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-cprov]');
+            if (!btn || btn.disabled) return;
+            selected = btn.dataset.cprov;
+            drawCaptcha();
+          });
+
+          $('#cap-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const payload = {};
+              if (!provLocked) payload.captchaProvider = selected;
+              const f = new FormData(e.target);
+              if (selected === 'turnstile') {
+                if (tsSite.source !== 'environment') payload.turnstileSiteKey = String(f.get('turnstileSiteKey') || '').trim();
+                const sec = String(f.get('turnstileSecret') || '').trim();
+                if (tsSec.source !== 'environment' && sec) payload.turnstileSecret = sec;
+              } else if (selected === 'cap') {
+                if (capUrl.source !== 'environment') payload.capServerUrl = String(f.get('capServerUrl') || '').trim();
+                if (capPath.source !== 'environment') payload.capVerifyPath = String(f.get('capVerifyPath') || '/verify').trim();
+                const sec = String(f.get('capSecret') || '').trim();
+                if (capSec.source !== 'environment' && sec) payload.capSecret = sec;
+              }
+              await adminApi('/api/admin/config', { method: 'PUT', body: JSON.stringify({ config: payload }) });
+              await refreshPublicConfig();
+              toast(t('admin.saved'), 'ok');
+              loadAdminTab('captcha');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        };
+
+        drawCaptcha();
+        return;
+      }
+
+      /* ---- NOTIFICATIONS (ZERO JSON — PURE VISUAL FORMS!) ---- */
+      if (tab === 'notifications') {
+        const { notifications } = await adminApi('/api/admin/notifications');
+        const map = new Map(notifications.map((n) => [n.provider, n]));
+        const channels = [
+          { id: 'telegram', name: 'Telegram', fields: [
+            { key: 'token', label: 'admin.notify.tgToken', secret: true, ph: '123456789:AAH...' },
+            { key: 'chatId', label: 'admin.notify.tgChat', secret: false, ph: '-1001234567890' },
+            { key: 'parseMode', label: 'admin.notify.tgParse', secret: false, type: 'select', options: ['', 'MarkdownV2', 'HTML'] }
+          ]},
+          { id: 'lark', name: '飞书 / Lark', fields: [
+            { key: 'url', label: 'admin.notify.webhookUrl', secret: false, type: 'url', ph: 'https://open.feishu.cn/open-apis/bot/v2/hook/...' }
+          ]},
+          { id: 'dingtalk', name: '钉钉 / DingTalk', fields: [
+            { key: 'url', label: 'admin.notify.webhookUrl', secret: false, type: 'url', ph: 'https://oapi.dingtalk.com/robot/send?access_token=...' },
+            { key: 'secret', label: 'admin.notify.dingSecret', secret: true, ph: 'SEC...' }
+          ]},
+          { id: 'webhook', name: 'Webhook', fields: [
+            { key: 'url', label: 'admin.notify.webhookUrl', secret: false, type: 'url', ph: 'https://hooks.example.com/notify' }
+          ]},
+          { id: 'resend', name: 'Resend', fields: [
+            { key: 'apiKey', label: 'admin.notify.apiKey', secret: true, ph: 're_...' },
+            { key: 'from', label: 'admin.notify.from', secret: false, type: 'email', ph: 'OmniWall <noreply@example.com>' },
+            { key: 'to', label: 'admin.notify.to', secret: false, type: 'email', ph: 'admin@example.com' }
+          ]},
+          { id: 'sendgrid', name: 'SendGrid', fields: [
+            { key: 'apiKey', label: 'admin.notify.apiKey', secret: true, ph: 'SG....' },
+            { key: 'from', label: 'admin.notify.from', secret: false, type: 'email', ph: 'noreply@example.com' },
+            { key: 'to', label: 'admin.notify.to', secret: false, type: 'email', ph: 'admin@example.com' }
+          ]}
+        ];
+
+        const drawNotify = () => {
+          const active = channels.find((c) => c.id === store.admin.notifySelected) || channels[0];
+          const saved = map.get(active.id);
+          const cfg = saved?.config || {};
+          const fromEnv = saved?.source === 'environment';
+
+          body.innerHTML = `
+            <div class="lg-panel stack-lg">
+              <div>
+                <h2 class="section-title">${esc(t('admin.notifyTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.notifyDesc'))}</p>
+              </div>
+
+              <div class="channel-grid" id="ch-grid">
+                ${channels.map((c) => {
+                  const item = map.get(c.id);
+                  return `
+                    <button type="button" class="channel-tile ${c.id === active.id ? 'active' : ''}" data-ch="${c.id}">
+                      <div class="row-between">
+                        <strong>${esc(c.name)}</strong>
+                        <span class="dot ${item?.enabled ? '' : 'off'}"></span>
+                      </div>
+                      <small>${esc(item ? (item.enabled ? t('admin.notify.configured') : t('admin.disabled')) : t('admin.notify.notSet'))}</small>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+
+              <form class="provider-card" id="ch-form">
+                <div class="row-between">
+                  <strong>${esc(active.name)}</strong>
+                  <label class="ios-switch">
+                    <input type="checkbox" name="enabled" ${saved ? (saved.enabled ? 'checked' : '') : 'checked'} ${fromEnv ? 'disabled' : ''}>
+                    <span>${esc(t('admin.notify.enabled'))}</span>
+                  </label>
+                </div>
+                ${fromEnv ? `<div class="callout">${esc(t('common.envLocked'))}</div>` : ''}
+                ${active.fields.map((fld) => {
+                  const existingVal = cfg[fld.key] || '';
+                  const isRedacted = existingVal === '[REDACTED]' || (fld.key === 'url' && String(existingVal).includes('[REDACTED]'));
+                  if (fld.type === 'select') {
+                    return `
+                      <div class="field">
+                        <label>${esc(t(fld.label))}</label>
+                        <select class="select" name="f-${fld.key}" ${fromEnv ? 'disabled' : ''}>
+                          ${fld.options.map((opt) => `<option value="${esc(opt)}" ${existingVal === opt ? 'selected' : ''}>${esc(opt || 'Plain Text')}</option>`).join('')}
+                        </select>
+                      </div>
+                    `;
+                  }
+                  return `
+                    <div class="field">
+                      <label>${esc(t(fld.label))}</label>
+                      <input class="input" name="f-${fld.key}" type="${fld.secret ? 'password' : (fld.type || 'text')}" value="${esc(fld.secret || isRedacted ? '' : existingVal)}" ${fromEnv ? 'disabled' : ''} autocomplete="off" placeholder="${esc(isRedacted || (fld.secret && saved) ? t('admin.src.keepHint') : (fld.ph || ''))}">
+                    </div>
+                  `;
+                }).join('')}
+                <div class="row">
+                  <button type="submit" class="btn btn-primary btn-sm" ${fromEnv ? 'disabled' : ''}>${esc(t('common.save'))}</button>
+                  <button type="button" class="btn btn-glass btn-sm" id="ch-test" ${saved ? '' : 'disabled'}>${esc(t('admin.notify.sendTest'))}</button>
+                  ${saved && !fromEnv ? `<button type="button" class="btn btn-danger btn-sm" id="ch-del">${esc(t('common.delete'))}</button>` : ''}
+                </div>
+              </form>
+            </div>
+          `;
+
+          $('#ch-grid')?.addEventListener('click', (e) => {
+            const tile = e.target.closest('[data-ch]');
+            if (!tile) return;
+            store.admin.notifySelected = tile.dataset.ch;
+            drawNotify();
+          });
+
+          $('#ch-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const f = new FormData(e.target);
+              const payload = {};
+              for (const fld of active.fields) {
+                const v = String(f.get(`f-${fld.key}`) || '').trim();
+                if (v) payload[fld.key] = v;
+                else if (!fld.secret && fld.key !== 'url') payload[fld.key] = '';
+              }
+              await adminApi(`/api/admin/notifications/${active.id}`, {
+                method: 'PUT',
+                body: JSON.stringify({ config: payload, enabled: Boolean(f.get('enabled')) })
+              });
+              toast(t('admin.saved'), 'ok');
+              loadAdminTab('notifications');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+
+          $('#ch-test')?.addEventListener('click', async () => {
+            try {
+              await adminApi(`/api/admin/notifications/${active.id}/test`, {
+                method: 'POST',
+                body: JSON.stringify({ message: { text: `${store.pub.siteName || 'OmniWall'} 测试通知 / Test Notification` } })
+              });
+              toast(t('admin.notify.testSent'), 'ok');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+
+          $('#ch-del')?.addEventListener('click', async () => {
+            try {
+              await adminApi(`/api/admin/notifications/${active.id}`, { method: 'DELETE' });
+              toast(t('admin.notify.deleted'), 'ok');
+              loadAdminTab('notifications');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        };
+
+        drawNotify();
+        return;
+      }
+
+      /* ---- API KEYS ---- */
       if (tab === 'keys') {
         const d = await adminApi('/api/admin/api-keys');
         body.innerHTML = `
-          ${store.admin.createdKey ? `<div class="secret-banner stack"><strong>${esc(t('admin.newKeyWarn'))}</strong><div class="code-box">${esc(store.admin.createdKey)}</div><div class="row-actions"><button type="button" class="btn btn-glass btn-sm" id="copy-new-key">${esc(t('common.copy'))}</button></div></div>` : ''}
-          <form class="filter-bar glass-card" id="ad-key-form">
-            <div class="field">
-              <label>${esc(t('admin.keyName'))}</label>
-              <input class="input" name="name" required placeholder="my-app">
+          <div class="lg-panel stack-lg">
+            <div>
+              <h2 class="section-title">${esc(t('admin.keysTitle'))}</h2>
+              <p class="section-sub">${esc(t('admin.keysDesc'))}</p>
             </div>
-            <div class="field">
-              <label>${esc(t('admin.keyLimit'))}</label>
-              <input class="input" name="rateLimit" type="number" min="1" max="1000000" placeholder="120">
-            </div>
-            <label class="check-pill"><input type="checkbox" name="unlimited"><span>${esc(t('admin.keyUnlimited'))}</span></label>
-            <button type="submit" class="btn btn-primary">${esc(t('admin.createKey'))}</button>
-          </form>
-          <div class="item-list">
-            ${d.apiKeys.map((k) => `
-              <div class="item-row">
-                <div class="item-row-main">
-                  <strong>${esc(k.name)}</strong>
-                  <span class="tag ${k.enabled ? 'tag-ok' : 'tag-warn'}">${esc(k.enabled ? t('admin.enabled') : t('admin.disabled'))}</span>
-                  ${k.unlimited ? '<span class="tag tag-accent">unlimited</span>' : ''}
-                  <p>${esc(k.key_prefix)}… · limit: ${k.rate_limit ?? 'default'}</p>
-                </div>
-                <div class="row-actions">
-                  <button type="button" class="btn btn-glass btn-sm" data-toggle-key="${k.id}" data-next="${k.enabled ? 0 : 1}">${esc(k.enabled ? t('admin.disable') : t('admin.enable'))}</button>
-                  <button type="button" class="btn btn-danger btn-sm" data-del-key="${k.id}">${esc(t('admin.revoke'))}</button>
-                </div>
+            ${store.admin.createdKey ? `
+              <div class="callout ok stack">
+                <strong>${esc(t('admin.newKeyWarn'))}</strong>
+                <div class="code-box">${esc(store.admin.createdKey)}</div>
+                <div class="row"><button type="button" class="btn btn-glass btn-sm" id="copy-new-key">${esc(t('common.copy'))}</button></div>
               </div>
-            `).join('') || `<p class="muted">—</p>`}
+            ` : ''}
+            <form class="provider-card" id="ad-key-form">
+              <div class="grid-2">
+                <div class="field"><label>${esc(t('admin.keyName'))}</label><input class="input" name="name" required placeholder="my-blog"></div>
+                <div class="field"><label>${esc(t('admin.keyLimit'))}</label><input class="input" name="rateLimit" type="number" min="1" max="1000000" placeholder="120"></div>
+              </div>
+              <div class="row-between">
+                <label class="ios-switch"><input type="checkbox" name="unlimited"><span>${esc(t('admin.keyUnlimited'))}</span></label>
+                <button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.createKey'))}</button>
+              </div>
+            </form>
+            <div class="stack">
+              ${d.apiKeys.map((k) => `
+                <div class="item-row">
+                  <div class="item-row-main">
+                    <div class="row">
+                      <strong>${esc(k.name)}</strong>
+                      <span class="badge ${k.enabled ? 'badge-ok' : 'badge-warn'}">${esc(k.enabled ? t('admin.enabled') : t('admin.disabled'))}</span>
+                      ${k.unlimited ? '<span class="badge badge-blue">unlimited</span>' : ''}
+                    </div>
+                    <p>${esc(k.key_prefix)}… · limit: ${k.rate_limit ?? 'default'}</p>
+                  </div>
+                  <div class="row">
+                    <button type="button" class="btn btn-glass btn-sm" data-toggle-key="${k.id}" data-next="${k.enabled ? 0 : 1}">${esc(k.enabled ? t('admin.disable') : t('admin.enable'))}</button>
+                    <button type="button" class="btn btn-danger btn-sm" data-del-key="${k.id}">${esc(t('admin.revoke'))}</button>
+                  </div>
+                </div>
+              `).join('') || `<p class="muted">${esc(t('admin.emptyKeys'))}</p>`}
+            </div>
           </div>
         `;
         $('#copy-new-key')?.addEventListener('click', () => copyText(store.admin.createdKey));
@@ -1043,11 +1416,7 @@ GET ${esc(base)}/healthz</div>
             const rl = String(f.get('rateLimit') || '').trim();
             const res = await adminApi('/api/admin/api-keys', {
               method: 'POST',
-              body: JSON.stringify({
-                name: String(f.get('name')).trim(),
-                unlimited: Boolean(f.get('unlimited')),
-                rateLimit: rl ? Number(rl) : null
-              })
+              body: JSON.stringify({ name: String(f.get('name')).trim(), unlimited: Boolean(f.get('unlimited')), rateLimit: rl ? Number(rl) : null })
             });
             store.admin.createdKey = res.key || '';
             toast(t('admin.saved'), 'ok');
@@ -1058,10 +1427,7 @@ GET ${esc(base)}/healthz</div>
           try {
             const tog = e.target.closest('[data-toggle-key]');
             if (tog) {
-              await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ enabled: tog.dataset.next === '1' })
-              });
+              await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, { method: 'PATCH', body: JSON.stringify({ enabled: tog.dataset.next === '1' }) });
               loadAdminTab('keys');
             }
             const del = e.target.closest('[data-del-key]');
@@ -1074,202 +1440,260 @@ GET ${esc(base)}/healthz</div>
         return;
       }
 
-      if (tab === 'sources') {
-        const d = await adminApi('/api/admin/sources/health');
-        body.innerHTML = `
-          <div class="item-list">
-            ${d.sources.map((s) => `
-              <div class="item-row">
-                <div class="item-row-main">
-                  <strong>${esc(s.source)}</strong>
-                  <span class="tag tag-ok">configured</span>
-                </div>
-                <button type="button" class="btn btn-glass btn-sm" data-test-src="${esc(s.source)}">${esc(t('admin.testSource'))}</button>
-              </div>
-            `).join('')}
-          </div>
-        `;
-        body.onclick = async (e) => {
-          const btn = e.target.closest('[data-test-src]');
-          if (!btn) return;
-          btn.disabled = true;
-          try {
-            const { ok, data } = await fetchJson(`/api/random?source=${encodeURIComponent(btn.dataset.testSrc)}&info=true&reload=true`);
-            toast(ok && data.url ? `${btn.dataset.testSrc}: ${t('admin.sourceOk')}` : `${btn.dataset.testSrc}: ${data.error || 'failed'}`, ok ? 'ok' : 'err');
-          } finally {
-            btn.disabled = false;
-          }
-        };
-        return;
-      }
-
+      /* ---- PRESETS (ZERO JSON — VISUAL DROPDOWNS!) ---- */
       if (tab === 'presets') {
         const d = await adminApi('/api/admin/presets');
         body.innerHTML = `
-          <form class="filter-bar glass-card" id="ad-preset-form">
-            <div class="field"><label>${esc(t('admin.presetName'))}</label><input class="input" name="name" required placeholder="hero-nature"></div>
-            <div class="field"><label>${esc(t('admin.presetJson'))}</label><input class="input" name="config" placeholder='{"query":"nature","source":"pixabay"}'></div>
-            <button type="submit" class="btn btn-primary">${esc(t('admin.addPreset'))}</button>
-          </form>
-          <div class="item-list">
-            ${d.presets.map((p) => `
-              <div class="item-row">
-                <div class="item-row-main"><strong>${esc(p.name)}</strong><p>${esc(JSON.stringify(p.config))}</p></div>
-                <button type="button" class="btn btn-danger btn-sm" data-del-preset="${p.id}">${esc(t('common.delete'))}</button>
+          <div class="lg-panel stack-lg">
+            <div>
+              <h2 class="section-title">${esc(t('admin.presetsTitle'))}</h2>
+              <p class="section-sub">${esc(t('admin.presetsDesc'))}</p>
+            </div>
+            <form class="provider-card" id="ad-preset-form">
+              <div class="grid-2">
+                <div class="field"><label>${esc(t('admin.presetName'))}</label><input class="input" name="name" required placeholder="hero-nature"></div>
+                <div class="field"><label>${esc(t('admin.presetQuery'))}</label><input class="input" name="query" placeholder="nature"></div>
               </div>
-            `).join('') || `<p class="muted">—</p>`}
+              <div class="grid-2">
+                <div class="field">
+                  <label>${esc(t('explore.source'))}</label>
+                  <select class="select" name="source">
+                    <option value="random">${esc(t('common.random'))}</option>
+                    <option value="pixabay">Pixabay</option>
+                    <option value="unsplash">Unsplash</option>
+                    <option value="pexels">Pexels</option>
+                    <option value="bing">Bing</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>${esc(t('explore.orientation'))}</label>
+                  <select class="select" name="orientation">
+                    <option value="">${esc(t('common.all'))}</option>
+                    <option value="landscape">${esc(t('common.landscape'))}</option>
+                    <option value="portrait">${esc(t('common.portrait'))}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row"><button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.addPreset'))}</button></div>
+            </form>
+            <div class="stack">
+              ${d.presets.map((p) => `
+                <div class="item-row">
+                  <div class="item-row-main">
+                    <strong>${esc(p.name)}</strong>
+                    <p>${esc(t('explore.query'))}: ${esc(p.config.query || 'wallpaper')} · ${esc(t('common.source'))}: ${esc(p.config.source || 'random')} · ${esc(t('explore.orientation'))}: ${esc(p.config.orientation || t('common.all'))}</p>
+                  </div>
+                  <div class="row">
+                    <button type="button" class="btn btn-glass btn-sm" data-copy-preset="${esc(p.name)}">${esc(t('admin.copyPresetUrl'))}</button>
+                    <button type="button" class="btn btn-danger btn-sm" data-del-preset="${p.id}">${esc(t('common.delete'))}</button>
+                  </div>
+                </div>
+              `).join('') || `<p class="muted">${esc(t('admin.emptyPresets'))}</p>`}
+            </div>
           </div>
         `;
         $('#ad-preset-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           try {
             const f = new FormData(e.target);
-            let cfg;
-            try { cfg = JSON.parse(String(f.get('config') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
-            await adminApi('/api/admin/presets', {
-              method: 'POST',
-              body: JSON.stringify({ name: String(f.get('name')).trim(), config: cfg })
-            });
+            const cfg = {};
+            const q = String(f.get('query') || '').trim();
+            const src = String(f.get('source') || 'random');
+            const ori = String(f.get('orientation') || '');
+            if (q) cfg.query = q;
+            if (src && src !== 'random') cfg.source = src;
+            if (ori) cfg.orientation = ori;
+            await adminApi('/api/admin/presets', { method: 'POST', body: JSON.stringify({ name: String(f.get('name')).trim(), config: cfg }) });
             toast(t('admin.saved'), 'ok');
             loadAdminTab('presets');
           } catch (err) { toast(err.message, 'err'); }
         });
         body.onclick = async (e) => {
+          const cp = e.target.closest('[data-copy-preset]');
+          if (cp) copyText(`${location.origin}/api/random?preset=${encodeURIComponent(cp.dataset.copyPreset)}`);
           const del = e.target.closest('[data-del-preset]');
-          if (!del) return;
-          try {
-            await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE' });
-            loadAdminTab('presets');
-          } catch (err) { toast(err.message, 'err'); }
+          if (del) {
+            try {
+              await adminApi(`/api/admin/presets/${del.dataset.delPreset}`, { method: 'DELETE' });
+              loadAdminTab('presets');
+            } catch (err) { toast(err.message, 'err'); }
+          }
         };
         return;
       }
 
+      /* ---- FEEDBACK ---- */
       if (tab === 'feedback') {
-        const d = await adminApi('/api/admin/feedback');
+        const q = store.admin.feedbackFilter ? `?status=${encodeURIComponent(store.admin.feedbackFilter)}` : '';
+        const d = await adminApi(`/api/admin/feedback${q}`);
+        const statuses = ['', 'pending', 'in_progress', 'resolved', 'closed'];
         body.innerHTML = `
-          <div class="item-list">
-            ${d.feedback.map((x) => `
-              <div class="item-row">
-                <div class="item-row-main">
-                  <strong>#${x.id} [${esc(x.type)}] ${esc(x.title || 'Feedback')}</strong>
-                  <p>${esc(x.content)}</p>
-                  ${x.contact ? `<p class="muted">${esc(x.contact)}</p>` : ''}
-                </div>
-                <select class="select select-auto" data-fb-id="${x.id}">
-                  ${['pending', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${x.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-                </select>
+          <div class="lg-panel stack-lg">
+            <div class="row-between">
+              <div>
+                <h2 class="section-title">${esc(t('admin.feedbackTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.feedbackDesc'))}</p>
               </div>
-            `).join('') || `<p class="muted">${esc(t('admin.noFeedback'))}</p>`}
+              <div class="segmented" id="fb-filter">
+                ${statuses.map((st) => `<button type="button" class="seg-btn ${store.admin.feedbackFilter === st ? 'active' : ''}" data-fst="${st}">${esc(st ? t(`admin.st.${st}`) : t('common.all'))}</button>`).join('')}
+              </div>
+            </div>
+            <div class="stack">
+              ${d.feedback.map((x) => `
+                <div class="provider-card">
+                  <div class="row-between">
+                    <div class="row">
+                      <strong>#${x.id} ${esc(x.title || 'Feedback')}</strong>
+                      <span class="badge">${esc(x.type)}</span>
+                    </div>
+                    <select class="select select-auto" data-fb-id="${x.id}">
+                      ${['pending', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${x.status === s ? 'selected' : ''}>${esc(t(`admin.st.${s}`))}</option>`).join('')}
+                    </select>
+                  </div>
+                  <p class="provider-desc">${esc(x.content)}</p>
+                  ${x.contact ? `<span class="field-hint">${esc(t('feedback.contact'))}: ${esc(x.contact)}</span>` : ''}
+                </div>
+              `).join('') || `<p class="muted">${esc(t('admin.noFeedback'))}</p>`}
+            </div>
           </div>
         `;
+        $('#fb-filter')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-fst]');
+          if (!btn) return;
+          store.admin.feedbackFilter = btn.dataset.fst;
+          loadAdminTab('feedback');
+        });
         body.onchange = async (e) => {
           const sel = e.target.closest('[data-fb-id]');
           if (!sel) return;
           try {
-            await adminApi(`/api/admin/feedback/${sel.dataset.fbId}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ status: sel.value })
-            });
+            await adminApi(`/api/admin/feedback/${sel.dataset.fbId}`, { method: 'PATCH', body: JSON.stringify({ status: sel.value }) });
             toast(t('admin.feedbackUpdated'), 'ok');
           } catch (err) { toast(err.message, 'err'); }
         };
         return;
       }
 
-      if (tab === 'notifications') {
-        const d = await adminApi('/api/admin/notifications');
+      /* ---- SYSTEM & 2FA ---- */
+      if (tab === 'system') {
+        const [d, sess] = await Promise.all([adminApi('/api/admin/settings'), adminApi('/api/admin/session')]);
+        store.admin.totpEnabled = Boolean(sess.totpEnabled);
+        const s = d.settings || {};
+        const dur = Number(s.adminPathDurationSeconds ?? 86400);
         body.innerHTML = `
-          <form class="stack" id="ad-notify-form">
-            <div class="form-grid-2">
+          <form class="lg-panel stack-lg" id="sys-form">
+            <div>
+              <h2 class="section-title">${esc(t('admin.systemTitle'))}</h2>
+              <p class="section-sub">${esc(t('admin.systemDesc'))}</p>
+            </div>
+            <div class="grid-2">
               <div class="field">
-                <label>${esc(t('admin.notifyProvider'))}</label>
-                <select class="select" name="provider">
-                  <option value="telegram">Telegram</option>
-                  <option value="lark">Lark / 飞书</option>
-                  <option value="dingtalk">DingTalk / 钉钉</option>
-                  <option value="webhook">Webhook</option>
-                  <option value="resend">Resend</option>
-                  <option value="sendgrid">SendGrid</option>
-                </select>
+                <label>${esc(t('admin.siteName'))}</label>
+                <input class="input" name="siteName" value="${esc(s.siteName ?? store.pub.siteName ?? 'OmniWall')}">
               </div>
               <div class="field">
-                <label>${esc(t('admin.notifyJson'))}</label>
-                <input class="input" name="config" placeholder='{"url":"https://..."}' required>
+                <label>${esc(t('admin.siteFavicon'))}</label>
+                <input class="input" name="siteFavicon" value="${esc(s.siteFavicon ?? '')}" placeholder="https://example.com/favicon.ico">
               </div>
             </div>
-            <div class="row-actions"><button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.saveNotify'))}</button></div>
-          </form>
-          <div class="item-list mt-12">
-            ${d.notifications.map((n) => `
-              <div class="item-row">
-                <div class="item-row-main">
-                  <strong>${esc(n.provider)}</strong>
-                  <span class="tag ${n.enabled ? 'tag-ok' : 'tag-warn'}">${n.enabled ? 'enabled' : 'disabled'}</span>
-                  ${n.source ? `<span class="tag">${esc(n.source)}</span>` : ''}
-                </div>
-                <button type="button" class="btn btn-glass btn-sm" data-test-notify="${esc(n.provider)}">${esc(t('admin.sendTest'))}</button>
+            <div class="grid-2">
+              <div class="field">
+                <label>${esc(t('admin.cacheTtl'))}</label>
+                <input class="input" name="imageCacheTtlSeconds" type="number" min="1" max="604800" value="${esc(s.imageCacheTtlSeconds ?? 900)}">
               </div>
-            `).join('') || `<p class="muted">${esc(t('admin.noNotifications'))}</p>`}
+              <div class="field">
+                <label>${esc(t('admin.recentTtl'))}</label>
+                <input class="input" name="imageRecentTtlSeconds" type="number" min="1" max="604800" value="${esc(s.imageRecentTtlSeconds ?? 300)}">
+              </div>
+            </div>
+            <div class="field">
+              <label>${esc(t('admin.durationLabel'))}</label>
+              <div class="row">
+                <input class="input w-short" id="dur-input" name="adminPathDurationSeconds" type="number" min="300" max="31536000" value="${esc(dur)}" required>
+                <div class="segmented" id="dur-presets">
+                  <button type="button" class="seg-btn ${dur === 3600 ? 'active' : ''}" data-dur="3600">1h</button>
+                  <button type="button" class="seg-btn ${dur === 86400 ? 'active' : ''}" data-dur="86400">24h</button>
+                  <button type="button" class="seg-btn ${dur === 604800 ? 'active' : ''}" data-dur="604800">7d</button>
+                  <button type="button" class="seg-btn ${dur === 2592000 ? 'active' : ''}" data-dur="2592000">30d</button>
+                </div>
+              </div>
+            </div>
+            <div class="row"><button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button></div>
+
+            <details class="adv-details">
+              <summary>${esc(t('admin.advJson'))}</summary>
+              <div class="stack mt-12">
+                <textarea class="textarea mono" id="adv-json-box">${esc(JSON.stringify(s, null, 2))}</textarea>
+                <div class="row"><button type="button" class="btn btn-glass btn-sm" id="adv-json-save">${esc(t('common.save'))}</button></div>
+              </div>
+            </details>
+          </form>
+
+          <div class="lg-panel stack">
+            <div class="row-between">
+              <div>
+                <strong>${esc(t('admin.totpTitle'))}</strong>
+                <p class="section-sub mt-8">${esc(t('admin.totpDesc'))}</p>
+              </div>
+              <span class="badge ${store.admin.totpEnabled ? 'badge-ok' : 'badge-warn'}">${esc(store.admin.totpEnabled ? t('admin.enabled') : t('admin.disabled'))}</span>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-primary btn-sm" id="totp-gen">${esc(t('admin.totpGen'))}</button>
+              ${store.admin.totpEnabled ? `<button type="button" class="btn btn-danger btn-sm" id="totp-disable">${esc(t('admin.totpDisable'))}</button>` : ''}
+            </div>
+            <div class="code-box hidden" id="totp-out"></div>
+            <form class="row" id="totp-verify-form">
+              <input class="input" name="code" inputmode="numeric" placeholder="${esc(t('admin.totpCode'))}" required>
+              <button type="submit" class="btn btn-glass btn-sm">${esc(t('admin.totpVerify'))}</button>
+            </form>
           </div>
         `;
-        $('#ad-notify-form')?.addEventListener('submit', async (e) => {
+
+        $('#dur-presets')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-dur]');
+          if (!btn) return;
+          const inp = $('#dur-input');
+          if (inp) inp.value = btn.dataset.dur;
+          $$('#dur-presets .seg-btn').forEach((el) => el.classList.toggle('active', el === btn));
+        });
+
+        $('#sys-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           try {
             const f = new FormData(e.target);
-            let cfg;
-            try { cfg = JSON.parse(String(f.get('config') || '{}')); } catch { toast(t('admin.invalidJson'), 'err'); return; }
-            await adminApi(`/api/admin/notifications/${encodeURIComponent(String(f.get('provider')))}`, {
-              method: 'PUT',
-              body: JSON.stringify({ config: cfg, enabled: true })
-            });
+            const next = {
+              ...s,
+              siteName: String(f.get('siteName') || 'OmniWall').trim(),
+              siteFavicon: String(f.get('siteFavicon') || '').trim(),
+              imageCacheTtlSeconds: Number(f.get('imageCacheTtlSeconds') || 900),
+              imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300),
+              adminPathDurationSeconds: Number(f.get('adminPathDurationSeconds') || 86400)
+            };
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }) });
+            await refreshPublicConfig();
             toast(t('admin.saved'), 'ok');
-            loadAdminTab('notifications');
+            loadAdminTab('system');
           } catch (err) { toast(err.message, 'err'); }
         });
-        body.onclick = async (e) => {
-          const btn = e.target.closest('[data-test-notify]');
-          if (!btn) return;
-          try {
-            await adminApi(`/api/admin/notifications/${encodeURIComponent(btn.dataset.testNotify)}/test`, {
-              method: 'POST',
-              body: JSON.stringify({ message: { text: 'OmniWall test notification' } })
-            });
-            toast(t('admin.testSent'), 'ok');
-          } catch (err) { toast(err.message, 'err'); }
-        };
-        return;
-      }
 
-      if (tab === 'security') {
-        const sess = await adminApi('/api/admin/session');
-        store.admin.totpEnabled = Boolean(sess.totpEnabled);
-        body.innerHTML = `
-          <div class="row-actions">
-            <h3>${esc(t('admin.totpTitle'))}</h3>
-            <span class="tag ${store.admin.totpEnabled ? 'tag-ok' : 'tag-warn'}">${esc(store.admin.totpEnabled ? t('admin.enabled') : t('admin.disabled'))}</span>
-          </div>
-          <p class="soft">${esc(t('admin.totpDesc'))}</p>
-          <div class="row-actions">
-            <button type="button" class="btn btn-primary btn-sm" id="totp-gen">${esc(t('admin.totpGen'))}</button>
-            ${store.admin.totpEnabled ? `<button type="button" class="btn btn-danger btn-sm" id="totp-disable">${esc(t('admin.totpDisable'))}</button>` : ''}
-          </div>
-          <div class="code-box hidden" id="totp-out"></div>
-          <form class="filter-bar glass-card mt-12" id="totp-verify-form">
-            <div class="field">
-              <label>${esc(t('admin.totpCode'))}</label>
-              <input class="input" name="code" inputmode="numeric" placeholder="123456" required>
-            </div>
-            <button type="submit" class="btn btn-glass">${esc(t('admin.totpVerify'))}</button>
-          </form>
-        `;
+        $('#adv-json-save')?.addEventListener('click', async () => {
+          try {
+            let parsed;
+            try { parsed = JSON.parse($('#adv-json-box')?.value || '{}'); } catch { toast(t('admin.invalidJson'), 'err'); return; }
+            await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: parsed }) });
+            await refreshPublicConfig();
+            toast(t('admin.saved'), 'ok');
+            loadAdminTab('system');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+
         $('#totp-gen')?.addEventListener('click', async () => {
           try {
-            const d = await adminApi('/api/admin/totp/setup', { method: 'POST' });
+            const res = await adminApi('/api/admin/totp/setup', { method: 'POST' });
             const out = $('#totp-out');
             if (out) {
               out.classList.remove('hidden');
-              out.textContent = `Secret (Base32): ${d.secret}\nURI: ${d.otpauth}`;
+              out.textContent = `Secret (Base32): ${res.secret}\nURI: ${res.otpauth}`;
             }
           } catch (err) { toast(err.message, 'err'); }
         });
@@ -1278,7 +1702,7 @@ GET ${esc(base)}/healthz</div>
             await adminApi('/api/admin/totp', { method: 'DELETE' });
             store.admin.totpEnabled = false;
             toast(t('admin.totpDisabled'), 'ok');
-            loadAdminTab('security');
+            loadAdminTab('system');
           } catch (err) { toast(err.message, 'err'); }
         });
         $('#totp-verify-form')?.addEventListener('submit', async (e) => {
@@ -1288,17 +1712,25 @@ GET ${esc(base)}/healthz</div>
             await adminApi('/api/admin/totp/verify', { method: 'POST', body: JSON.stringify({ code }) });
             store.admin.totpEnabled = true;
             toast(t('admin.totpEnabled'), 'ok');
-            loadAdminTab('security');
+            loadAdminTab('system');
           } catch (err) { toast(err.message, 'err'); }
         });
       }
     } catch (err) {
       toast(err.message, 'err');
-      body.innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+      body.innerHTML = `<div class="lg-panel muted">${esc(err.message)}</div>`;
     }
   }
 
   /* ===================== ROUTER & BOOT ===================== */
+  async function refreshPublicConfig() {
+    const { ok, data } = await fetchJson('/api/public/config');
+    if (ok && data) {
+      store.pub = { ...store.pub, ...data };
+      applyChrome();
+    }
+  }
+
   function render() {
     applyChrome();
     const view = $('#app-view');
@@ -1338,17 +1770,22 @@ GET ${esc(base)}/healthz</div>
     applyChrome();
   });
 
-  if (isAdminRoute()) {
-    fetchJson('/api/admin/session').then(({ ok, data }) => {
+  (async () => {
+    await refreshPublicConfig();
+    if (!store.ambientUrl) {
+      fetchJson('/api/daily?info=true').then(({ ok, data }) => {
+        if (ok && data?.url) setAmbientWallpaper(data.url);
+      });
+    }
+    if (isAdminRoute()) {
+      const { ok, data } = await fetchJson('/api/admin/session');
       if (ok && data.authenticated) {
         store.admin.authenticated = true;
         store.admin.username = data.username || 'admin';
         store.admin.csrf = data.csrfToken || '';
         store.admin.totpEnabled = Boolean(data.totpEnabled);
       }
-      render();
-    });
-  } else {
+    }
     render();
-  }
+  })();
 })();

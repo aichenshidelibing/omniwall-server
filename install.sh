@@ -267,6 +267,7 @@ IMAGE_RECENT_TTL_SECONDS=${IMAGE_RECENT_TTL_SECONDS}
 CAPTCHA_PROVIDER=${CAPTCHA_PROVIDER}
 CAP_SERVER_URL=${CAP_SERVER_URL}
 CAP_SECRET=${CAP_SECRET}
+TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY}
 TURNSTILE_SECRET=${TURNSTILE_SECRET}
 
 # Notifications
@@ -310,12 +311,23 @@ docker_build_and_start() {
   [[ -f "$COMPOSE_FILE" ]] || die "未找到 $COMPOSE_FILE"
   [[ -f "$ENV_FILE" ]] || die "未找到 $ENV_FILE，请先运行安装向导。"
 
+  # Avoid container name conflict if an old/orphan container from another directory owns the name
+  if docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+    local existing_dir
+    existing_dir="$(docker inspect --format='{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+    if [[ -n "$existing_dir" && "$existing_dir" != "$SCRIPT_DIR" ]]; then
+      warn "检测到同名旧容器来自不同目录（$existing_dir），正在清理以避免命名冲突..."
+      docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    fi
+  fi
+
   say "构建并启动 OmniWall Docker 容器..."
   (cd "$SCRIPT_DIR" && docker compose up -d --build --remove-orphans)
 
   say "自动清理更新产生的悬空 (<none>) 镜像..."
   docker image prune -f >/dev/null 2>&1 || true
-  ok "悬空镜像已清理"
+  docker builder prune -f --filter "until=168h" >/dev/null 2>&1 || true
+  ok "悬空镜像与过期构建缓存已清理"
 
   local binding port
   binding="$(read_env OMNIWALL_PORT_BINDING)"
@@ -417,12 +429,14 @@ do_docker_install() {
   CAPTCHA_PROVIDER="${CAPTCHA_PROVIDER,,}"
   CAP_SERVER_URL=""
   CAP_SECRET=""
+  TURNSTILE_SITE_KEY=""
   TURNSTILE_SECRET=""
   if [[ "$CAPTCHA_PROVIDER" == "cap" ]]; then
     CAP_SERVER_URL="$(prompt_val "CAP 服务 URL" "$(read_env CAP_SERVER_URL)")"
     CAP_SECRET="$(prompt_secret_optional "CAP Secret" "$(read_env CAP_SECRET)")"
   elif [[ "$CAPTCHA_PROVIDER" == "turnstile" ]]; then
-    TURNSTILE_SECRET="$(prompt_secret_optional "Turnstile Secret" "$(read_env TURNSTILE_SECRET)")"
+    TURNSTILE_SITE_KEY="$(prompt_val "Cloudflare Turnstile Site Key（站点密钥）" "$(read_env TURNSTILE_SITE_KEY)")"
+    TURNSTILE_SECRET="$(prompt_secret_optional "Cloudflare Turnstile Secret Key（服务端密钥）" "$(read_env TURNSTILE_SECRET)")"
   else
     CAPTCHA_PROVIDER="none"
   fi
@@ -447,14 +461,28 @@ do_docker_install() {
 }
 
 do_update() {
+  local skip_pull="${1:-0}"
   require_docker
-  say "开始一键更新 OmniWall..."
-  if [[ -d "$SCRIPT_DIR/.git" ]]; then
-    if [[ -z "$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null || true)" ]]; then
-      say "拉取最新代码 (git pull --ff-only)..."
-      git -C "$SCRIPT_DIR" pull --ff-only || warn "git pull 失败，将使用当前本地代码继续构建。"
-    else
-      warn "检测到本地有未提交修改，跳过 git pull，直接使用当前代码重建。"
+  if [[ "$skip_pull" != "1" ]]; then
+    say "开始一键更新 OmniWall..."
+    if [[ -d "$SCRIPT_DIR/.git" ]]; then
+      if [[ -z "$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null || true)" ]]; then
+        local before_rev after_rev
+        before_rev="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+        say "拉取最新代码 (git pull --ff-only)..."
+        if git -C "$SCRIPT_DIR" pull --ff-only; then
+          after_rev="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+          if [[ -n "$before_rev" && "$before_rev" != "$after_rev" ]]; then
+            chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
+            say "代码已更新（${before_rev:0:7} -> ${after_rev:0:7}），使用新版脚本继续执行升级..."
+            exec "$SCRIPT_DIR/install.sh" --update-after-pull
+          fi
+        else
+          warn "git pull 失败，将使用当前本地代码继续构建。"
+        fi
+      else
+        warn "检测到本地有未提交修改，跳过 git pull，直接使用当前代码重建。"
+      fi
     fi
   fi
   docker_build_and_start
@@ -523,6 +551,7 @@ do_node_install() {
   CAPTCHA_PROVIDER="none"
   CAP_SERVER_URL=""
   CAP_SECRET=""
+  TURNSTILE_SITE_KEY=""
   TURNSTILE_SECRET=""
   ask_notification_config "" ""
 
@@ -655,7 +684,8 @@ main() {
   case "${1:-}" in
     "")          interactive_menu ;;
     --install)   do_docker_install ;;
-    --update)    do_update ;;
+    --update)    do_update 0 ;;
+    --update-after-pull) do_update 1 ;;
     --status)    do_status ;;
     --cleanup)   do_cleanup ;;
     --node)      do_node_install ;;

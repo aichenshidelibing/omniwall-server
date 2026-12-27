@@ -205,4 +205,54 @@ describe('comprehensive bugfix regressions', () => {
     expect(() => assertRequiredConfig(loadConfig({ ADMIN_PASSWORD: '' }))).toThrow('ADMIN_PASSWORD');
     expect(() => assertRequiredConfig(loadConfig({ ADMIN_PASSWORD: 'x'.repeat(32), HTTPS: 'true', TLS_KEY_FILE: '', TLS_CERT_FILE: '' }))).toThrow('TLS_KEY_FILE');
   });
+
+  it('supports configuring both Turnstile Site Key and Secret Key and exposes only public fields', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const prev = { p: process.env.CAPTCHA_PROVIDER, sk: process.env.TURNSTILE_SITE_KEY, sec: process.env.TURNSTILE_SECRET };
+    delete process.env.CAPTCHA_PROVIDER;
+    delete process.env.TURNSTILE_SITE_KEY;
+    delete process.env.TURNSTILE_SECRET;
+
+    const app = buildApp({ config: { ...baseConfig }, db, logger: false });
+    const { cookie, csrf } = await loginAdmin(app);
+
+    const put = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/config',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { captchaProvider: 'turnstile', turnstileSiteKey: '0x4SITEKEY', turnstileSecret: '0x4SECRETKEY' } }
+    });
+    expect(put.statusCode).toBe(200);
+
+    const pub = await app.inject({ method: 'GET', url: '/api/public/config' });
+    expect(pub.statusCode).toBe(200);
+    const pubData = JSON.parse(pub.body);
+    expect(pubData).toMatchObject({ captchaProvider: 'turnstile', turnstileSiteKey: '0x4SITEKEY' });
+    expect(pubData.turnstileSecret).toBeUndefined();
+
+    // Preserving notification secrets on partial visual update + deleting channel
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/telegram',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { token: 'bot-secret-123', chatId: '111' }, enabled: true }
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/telegram',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { config: { token: '', chatId: '222' }, enabled: true }
+    });
+    const list = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/notifications', headers: { cookie } })).body).notifications;
+    expect(list.find((n) => n.provider === 'telegram').config).toEqual({ token: '[REDACTED]', chatId: '222' });
+
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/notifications/telegram', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(del.statusCode).toBe(200);
+
+    await app.close();
+    if (prev.p !== undefined) process.env.CAPTCHA_PROVIDER = prev.p;
+    if (prev.sk !== undefined) process.env.TURNSTILE_SITE_KEY = prev.sk;
+    if (prev.sec !== undefined) process.env.TURNSTILE_SECRET = prev.sec;
+  });
 });

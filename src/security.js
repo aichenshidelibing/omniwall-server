@@ -13,7 +13,7 @@ function isExpired(expiresAt) {
   return Number.isFinite(ts) && ts <= Date.now();
 }
 
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; font-src 'self' https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' https: data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; font-src 'self' https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
 export function registerSecurity(app, { db, config = {} }) {
   const security = createSecurityRepository(db);
