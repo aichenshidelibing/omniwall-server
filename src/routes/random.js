@@ -16,23 +16,29 @@ function loadPreset(db, name) {
   }
 }
 
-function extractParams(q, request, db) {
+function extractParams(q, _request, db) {
   const presetName = String(q.preset || '').trim();
   const presetCfg = loadPreset(db, presetName);
-  const cc = String(request.headers['cache-control'] || '').toLowerCase();
-  const noStoreParam = String(q.noStore ?? q['no-store'] ?? '').toLowerCase() === 'true';
+  // Mandatory cache protection: public and API-key callers cannot skip the server cache
   return {
     query: String(q.query || presetCfg.query || 'wallpaper').trim(),
     source: String(q.source || presetCfg.source || 'random').trim().toLowerCase(),
     orientation: String(q.orientation || presetCfg.orientation || '').trim().toLowerCase(),
     preset: presetName,
-    reload: String(q.reload || '').toLowerCase() === 'true' || cc.includes('no-cache'),
-    noStore: noStoreParam || cc.includes('no-store')
+    reload: false,
+    noStore: false
   };
 }
 
 async function imageResponse(request, reply, { app, config, db, daily = false, internal = false }) {
   const q = request.query || {};
+  const params = extractParams(q, request, db);
+  const allowedSources = Array.isArray(request.apiKey?.allowedSources) && request.apiKey.allowedSources.length
+    ? request.apiKey.allowedSources
+    : null;
+  if (allowedSources && params.source !== 'random' && !allowedSources.includes(params.source)) {
+    return reply.code(403).send({ ok: false, error: 'source_not_allowed', allowedSources });
+  }
   const onSourceError = ({ source, error }) => {
     const site = config.siteName || 'OmniWall';
     const base = resolveSiteBaseUrl(config, request);
@@ -45,10 +51,14 @@ async function imageResponse(request, reply, { app, config, db, daily = false, i
   const result = await fetchRandomImage({
     config: { ...config, logger: request.log, onSourceError },
     db,
-    ...extractParams(q, request, db),
+    ...params,
+    allowedSources,
+    reload: false,
+    noStore: false,
     daily,
     internal
   });
+  reply.header('X-Cache-Policy', 'mandatory');
   reply.header('Cache-Control', daily ? 'public, max-age=3600' : 'no-store');
   if (!result.ok) return reply.code(result.status || 503).send({ ok: false, error: result.error });
   if (jsonRequested(request, q)) {

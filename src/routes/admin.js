@@ -1,8 +1,9 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
 import QRCode from 'qrcode';
-import { configuredSources, checkAllSourcesConnectivity, checkSourceConnectivity, ALL_SOURCES } from '../services/image-service.js';
+import { configuredSources, ALL_SOURCES } from '../services/image-service.js';
+import { getTodayMonitorSummary, runMonitorCheck } from '../services/monitor-service.js';
 import { hashIp } from '../db/repositories/security.js';
-import { ADMIN_CONFIG_FIELDS } from '../db/repositories/admin-config.js';
+import { ADMIN_CONFIG_FIELDS, encryptConfig } from '../db/repositories/admin-config.js';
 import { resolveSiteBaseUrl } from '../notifications/dispatcher.js';
 
 const MAX_LOGO_BYTES = 512 * 1024;
@@ -399,11 +400,58 @@ export function registerAdminRoutes(app, { db, config }) {
     return { feedback: rows, counts };
   });
 
-  app.get('/api/admin/api-keys', { preHandler: requireSession }, async () => ({
-    apiKeys: db.prepare('SELECT id,name,key_prefix,scopes,enabled,unlimited,rate_limit,last_used_at,expires_at,created_at FROM api_keys ORDER BY created_at DESC')
-      .all()
-      .map((r) => ({ ...r, scopes: parseJson(r.scopes, []), unlimited: Boolean(r.unlimited) }))
-  }));
+  const normalizeStringList = (input, { allowed = null, maxItems = 20 } = {}) => {
+    const arr = Array.isArray(input)
+      ? input
+      : (typeof input === 'string' ? input.split(/[,\n]/) : []);
+    const out = [];
+    for (const item of arr) {
+      const v = String(item || '').trim().toLowerCase();
+      if (!v || v.length > 200) continue;
+      if (allowed && !allowed.includes(v)) continue;
+      if (!out.includes(v)) out.push(v);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+
+  const resolveExpiresAt = (body) => {
+    if (body.expiresAt === '' || body.expiresAt === null || body.expiresInDays === 0 || body.expiresInDays === '0') {
+      return { specified: body.expiresAt !== undefined || body.expiresInDays !== undefined, value: null };
+    }
+    if (body.expiresInDays !== undefined && body.expiresInDays !== '') {
+      const days = Number(body.expiresInDays);
+      if (!Number.isFinite(days) || days < 0 || days > 3650) return { error: 'invalid_expires_in_days' };
+      return { specified: true, value: days === 0 ? null : new Date(Date.now() + days * 86400 * 1000).toISOString() };
+    }
+    if (body.expiresAt) {
+      const ts = Date.parse(String(body.expiresAt));
+      if (!Number.isFinite(ts)) return { error: 'invalid_expires_at' };
+      return { specified: true, value: new Date(ts).toISOString() };
+    }
+    return { specified: false, value: null };
+  };
+
+  app.get('/api/admin/api-keys', { preHandler: requireSession }, async () => {
+    const now = Date.now();
+    const apiKeys = db.prepare(
+      'SELECT id,name,key_prefix,scopes,enabled,unlimited,rate_limit,daily_limit,allowed_sources,allowed_origins,description,request_count,last_used_at,last_used_ip,applicant_contact,expires_at,created_at FROM api_keys ORDER BY created_at DESC'
+    ).all().map((r) => {
+      const expTs = r.expires_at ? Date.parse(r.expires_at) : NaN;
+      return {
+        ...r,
+        scopes: parseJson(r.scopes, []),
+        allowed_sources: parseJson(r.allowed_sources, []),
+        allowed_origins: parseJson(r.allowed_origins, []),
+        unlimited: Boolean(r.unlimited),
+        enabled: Boolean(r.enabled),
+        request_count: Number(r.request_count || 0),
+        expired: Number.isFinite(expTs) && expTs <= now
+      };
+    });
+    const pendingApps = db.prepare("SELECT COUNT(*) AS cnt FROM api_key_applications WHERE status = 'pending'").get().cnt;
+    return { apiKeys, pendingApplicationsCount: pendingApps };
+  });
 
   app.post('/api/admin/api-keys', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const body = jsonBody(request);
@@ -414,15 +462,34 @@ export function registerAdminRoutes(app, { db, config }) {
     if (rateLimit !== null && (!Number.isSafeInteger(rateLimit) || rateLimit < 1 || rateLimit > 1000000)) {
       return reply.code(400).send({ error: 'invalid_rate_limit' });
     }
-    let expiresAt = null;
-    if (body.expiresAt) {
-      const ts = Date.parse(String(body.expiresAt));
-      if (!Number.isFinite(ts)) return reply.code(400).send({ error: 'invalid_expires_at' });
-      expiresAt = new Date(ts).toISOString();
+    const dailyLimit = body.dailyLimit == null || body.dailyLimit === '' ? null : Number(body.dailyLimit);
+    if (dailyLimit !== null && (!Number.isSafeInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 100000000)) {
+      return reply.code(400).send({ error: 'invalid_daily_limit' });
     }
+    const exp = resolveExpiresAt(body);
+    if (exp.error) return reply.code(400).send({ error: exp.error });
+    const allowedSources = normalizeStringList(body.allowedSources, { allowed: ALL_SOURCES });
+    const allowedOrigins = normalizeStringList(body.allowedOrigins);
+    const description = String(body.description || '').trim().slice(0, 500);
+    const applicantContact = String(body.applicantContact || '').trim().slice(0, 200);
+
     const key = `owk_${randomBytes(48).toString('base64url')}`;
-    const result = db.prepare('INSERT INTO api_keys(name,key_prefix,key_hash,scopes,expires_at,unlimited,rate_limit) VALUES(?,?,?,?,?,?,?)')
-      .run(name, key.slice(0, 16), hash(key), JSON.stringify(Array.isArray(body.scopes) ? body.scopes : ['read']), expiresAt, unlimited, rateLimit);
+    const result = db.prepare(
+      'INSERT INTO api_keys(name,key_prefix,key_hash,scopes,expires_at,unlimited,rate_limit,daily_limit,allowed_sources,allowed_origins,description,applicant_contact) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).run(
+      name,
+      key.slice(0, 16),
+      hash(key),
+      JSON.stringify(Array.isArray(body.scopes) ? body.scopes : ['read']),
+      exp.value,
+      unlimited,
+      rateLimit,
+      dailyLimit,
+      JSON.stringify(allowedSources),
+      JSON.stringify(allowedOrigins),
+      description,
+      applicantContact
+    );
     return { ok: true, id: result.lastInsertRowid, key };
   });
 
@@ -430,6 +497,14 @@ export function registerAdminRoutes(app, { db, config }) {
     const body = jsonBody(request);
     const fields = [];
     const values = [];
+    if (body.name !== undefined) {
+      const n = String(body.name || '').trim();
+      if (!n || n.length > 100) return reply.code(400).send({ error: 'invalid_name' });
+      fields.push('name=?'); values.push(n);
+    }
+    if (body.description !== undefined) {
+      fields.push('description=?'); values.push(String(body.description || '').trim().slice(0, 500));
+    }
     if (body.enabled !== undefined) { fields.push('enabled=?'); values.push(body.enabled ? 1 : 0); }
     if (body.unlimited !== undefined) { fields.push('unlimited=?'); values.push(body.unlimited ? 1 : 0); }
     if (body.rateLimit !== undefined) {
@@ -440,6 +515,25 @@ export function registerAdminRoutes(app, { db, config }) {
       fields.push('rate_limit=?');
       values.push(n);
     }
+    if (body.dailyLimit !== undefined) {
+      const n = body.dailyLimit == null || body.dailyLimit === '' ? null : Number(body.dailyLimit);
+      if (n !== null && (!Number.isSafeInteger(n) || n < 1 || n > 100000000)) {
+        return reply.code(400).send({ error: 'invalid_daily_limit' });
+      }
+      fields.push('daily_limit=?');
+      values.push(n);
+    }
+    const exp = resolveExpiresAt(body);
+    if (exp.error) return reply.code(400).send({ error: exp.error });
+    if (exp.specified) { fields.push('expires_at=?'); values.push(exp.value); }
+    if (body.allowedSources !== undefined) {
+      fields.push('allowed_sources=?');
+      values.push(JSON.stringify(normalizeStringList(body.allowedSources, { allowed: ALL_SOURCES })));
+    }
+    if (body.allowedOrigins !== undefined) {
+      fields.push('allowed_origins=?');
+      values.push(JSON.stringify(normalizeStringList(body.allowedOrigins)));
+    }
     if (!fields.length) return reply.code(400).send({ error: 'no_changes' });
     values.push(Number(request.params.id));
     const r = db.prepare(`UPDATE api_keys SET ${fields.join(',')} WHERE id=?`).run(...values);
@@ -447,9 +541,108 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true };
   });
 
+  app.post('/api/admin/api-keys/:id/rotate', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
+    const id = Number(request.params.id);
+    const existing = db.prepare('SELECT id FROM api_keys WHERE id=?').get(id);
+    if (!existing) return reply.code(404).send({ error: 'api_key_not_found' });
+    const key = `owk_${randomBytes(48).toString('base64url')}`;
+    db.prepare('UPDATE api_keys SET key_prefix=?, key_hash=? WHERE id=?').run(key.slice(0, 16), hash(key), id);
+    return { ok: true, id, key, keyPrefix: key.slice(0, 16) };
+  });
+
   app.delete('/api/admin/api-keys/:id', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
     const r = db.prepare('DELETE FROM api_keys WHERE id=?').run(Number(request.params.id));
     if (!r.changes) return reply.code(404).send({ error: 'api_key_not_found' });
+    return { ok: true };
+  });
+
+  // API Key User Applications Review Queue
+  app.get('/api/admin/api-key-requests', { preHandler: requireSession }, async (request) => {
+    const status = String(request.query?.status || '').trim();
+    const where = status && ['pending', 'approved', 'rejected'].includes(status) ? ' WHERE status = ?' : '';
+    const rows = db.prepare(
+      `SELECT id,application_code,applicant_name,contact,website,purpose,requested_duration_days,status,review_note,issued_key_id,claimed_at,created_at,reviewed_at FROM api_key_applications${where} ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 200`
+    ).all(...(where ? [status] : []));
+    const countRows = db.prepare('SELECT status, COUNT(*) AS cnt FROM api_key_applications GROUP BY status').all();
+    const counts = { total: 0, pending: 0, approved: 0, rejected: 0 };
+    for (const c of countRows) {
+      counts[c.status] = c.cnt;
+      counts.total += c.cnt;
+    }
+    return { applications: rows, counts };
+  });
+
+  app.post('/api/admin/api-key-requests/:id/approve', { preHandler: [requireSession, requireCsrf, requireCaptcha] }, async (request, reply) => {
+    const id = Number(request.params.id);
+    const appRow = db.prepare('SELECT * FROM api_key_applications WHERE id = ?').get(id);
+    if (!appRow) return reply.code(404).send({ error: 'application_not_found' });
+    if (appRow.status !== 'pending') return reply.code(409).send({ error: 'application_already_reviewed' });
+
+    const body = jsonBody(request);
+    // Default approved keys to unlimited (cache-protected) unless admin specifies custom limits
+    const unlimited = body.unlimited === undefined ? 1 : (body.unlimited ? 1 : 0);
+    const rateLimit = body.rateLimit == null || body.rateLimit === '' ? null : Number(body.rateLimit);
+    if (rateLimit !== null && (!Number.isSafeInteger(rateLimit) || rateLimit < 1 || rateLimit > 1000000)) {
+      return reply.code(400).send({ error: 'invalid_rate_limit' });
+    }
+    const dailyLimit = body.dailyLimit == null || body.dailyLimit === '' ? null : Number(body.dailyLimit);
+    if (dailyLimit !== null && (!Number.isSafeInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 100000000)) {
+      return reply.code(400).send({ error: 'invalid_daily_limit' });
+    }
+    const durBody = body.expiresInDays !== undefined || body.expiresAt !== undefined
+      ? body
+      : { expiresInDays: Number(appRow.requested_duration_days || 0) };
+    const exp = resolveExpiresAt(durBody);
+    if (exp.error) return reply.code(400).send({ error: exp.error });
+    const allowedSources = normalizeStringList(body.allowedSources, { allowed: ALL_SOURCES });
+    const allowedOrigins = normalizeStringList(body.allowedOrigins);
+    const reviewNote = String(body.reviewNote || '').trim().slice(0, 500);
+    const keyName = String(body.name || `${appRow.applicant_name} (${appRow.application_code})`).trim().slice(0, 100);
+    const description = String(body.description || appRow.purpose || '').trim().slice(0, 500);
+
+    const key = `owk_${randomBytes(48).toString('base64url')}`;
+    const cryptoRoot = config.adminPassword || config.ipHashSalt || 'omniwall';
+    const ciphertext = encryptConfig(key, cryptoRoot);
+
+    const tx = db.transaction(() => {
+      const kr = db.prepare(
+        'INSERT INTO api_keys(name,key_prefix,key_hash,scopes,expires_at,unlimited,rate_limit,daily_limit,allowed_sources,allowed_origins,description,applicant_contact) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'
+      ).run(
+        keyName,
+        key.slice(0, 16),
+        hash(key),
+        JSON.stringify(['read']),
+        exp.value,
+        unlimited,
+        rateLimit,
+        dailyLimit,
+        JSON.stringify(allowedSources),
+        JSON.stringify(allowedOrigins),
+        description,
+        appRow.contact
+      );
+      db.prepare(
+        "UPDATE api_key_applications SET status='approved', review_note=?, issued_key_id=?, issued_key_ciphertext=?, reviewed_at=CURRENT_TIMESTAMP WHERE id=?"
+      ).run(reviewNote, kr.lastInsertRowid, ciphertext, id);
+      return kr.lastInsertRowid;
+    });
+    const apiKeyId = tx();
+    return { ok: true, apiKeyId, key, expiresAt: exp.value };
+  });
+
+  app.post('/api/admin/api-key-requests/:id/reject', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+    const id = Number(request.params.id);
+    const appRow = db.prepare('SELECT id, status FROM api_key_applications WHERE id = ?').get(id);
+    if (!appRow) return reply.code(404).send({ error: 'application_not_found' });
+    if (appRow.status !== 'pending') return reply.code(409).send({ error: 'application_already_reviewed' });
+    const reviewNote = String(jsonBody(request).reviewNote || '').trim().slice(0, 500);
+    db.prepare("UPDATE api_key_applications SET status='rejected', review_note=?, reviewed_at=CURRENT_TIMESTAMP WHERE id=?").run(reviewNote, id);
+    return { ok: true };
+  });
+
+  app.delete('/api/admin/api-key-requests/:id', { preHandler: [requireSession, requireCsrf] }, async (request, reply) => {
+    const r = db.prepare('DELETE FROM api_key_applications WHERE id=?').run(Number(request.params.id));
+    if (!r.changes) return reply.code(404).send({ error: 'application_not_found' });
     return { ok: true };
   });
 
@@ -491,50 +684,16 @@ export function registerAdminRoutes(app, { db, config }) {
     return { ok: true };
   });
 
-  let monitorCache = [];
-
   app.get('/api/admin/sources/health', { preHandler: requireSession }, async () => ({
     sources: configuredSources(config).map((source) => ({ source, configured: true }))
   }));
 
-  app.get('/api/admin/sources/monitor', { preHandler: requireSession }, async () => {
-    const configured = new Set(configuredSources(config));
-    const map = new Map(monitorCache.map((item) => [item.source, item]));
-    const sources = ALL_SOURCES.map((source) => map.get(source) || {
-      source,
-      configured: configured.has(source),
-      reachable: null,
-      statusCode: null,
-      latencyMs: null,
-      error: configured.has(source) ? '' : 'not_configured',
-      checkedAt: null
-    });
-    return { sources };
-  });
+  app.get('/api/admin/sources/monitor', { preHandler: requireSession }, async () => getTodayMonitorSummary(db, config));
 
   app.post('/api/admin/sources/monitor/check', { preHandler: [requireSession, requireCsrf] }, async (request) => {
-    const notifyDown = (item) => {
-      if (!item?.configured || item.reachable !== false) return;
-      const site = config.siteName || 'OmniWall';
-      const base = resolveSiteBaseUrl(config, request);
-      app.eventNotifier?.emit('source_down', {
-        dedupeKey: `source:${item.source}`,
-        subject: `[${site}] 图源无法连接：${item.source}`,
-        text: `[${site}] 连通性检测发现图片供应商无法连接\n站点网址: ${base}/\n异常图源: ${item.source}\n错误详情: ${item.error || `HTTP ${item.statusCode}`}\n检测时间: ${item.checkedAt}`
-      }).catch(() => {});
-    };
     const target = String(request.query?.source || jsonBody(request).source || '').trim().toLowerCase();
-    if (target && ALL_SOURCES.includes(target)) {
-      const single = await checkSourceConnectivity(config, target);
-      notifyDown(single);
-      const map = new Map(monitorCache.map((item) => [item.source, item]));
-      map.set(target, single);
-      monitorCache = ALL_SOURCES.map((s) => map.get(s)).filter(Boolean);
-      return { ok: true, result: single, sources: monitorCache };
-    }
-    monitorCache = await checkAllSourcesConnectivity(config);
-    for (const item of monitorCache) notifyDown(item);
-    return { ok: true, sources: monitorCache };
+    const out = await runMonitorCheck({ db, config, app, targetSource: target, request });
+    return { ok: true, ...(out.result ? { result: out.result } : {}), ...out.summary };
   });
 
   app.get('/api/admin/cache', { preHandler: requireSession }, async () => {

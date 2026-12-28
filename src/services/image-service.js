@@ -89,7 +89,10 @@ const asImage = (r) => r && ({
   source_url: r.source_url || ''
 });
 
-const cacheKey = ({ query, source, orientation, preset }) => JSON.stringify([query, source, orientation, preset || '']);
+const cacheKey = ({ query, source, orientation, preset, allowedSources }) => {
+  const scope = Array.isArray(allowedSources) && allowedSources.length ? [...allowedSources].sort().join(',') : '';
+  return scope ? JSON.stringify([query, source, orientation, preset || '', scope]) : JSON.stringify([query, source, orientation, preset || '']);
+};
 const today = () => new Date().toISOString().slice(0, 10);
 
 function pool(db, key) {
@@ -181,9 +184,10 @@ export async function fetchRandomImage({
   preset = '',
   reload = false,
   daily = false,
-  noStore = false
+  noStore = false,
+  allowedSources = null
 }) {
-  const key = cacheKey({ query, source, orientation, preset });
+  const key = cacheKey({ query, source, orientation, preset, allowedSources });
 
   if (!reload && !noStore && daily) {
     const image = readDaily(db, orientation);
@@ -205,7 +209,11 @@ export async function fetchRandomImage({
     }
   }
 
-  const sources = source === 'random' ? shuffle(configuredSources(config)) : [source];
+  const configured = configuredSources(config);
+  const permitted = Array.isArray(allowedSources) && allowedSources.length
+    ? configured.filter((s) => allowedSources.includes(s))
+    : configured;
+  const sources = source === 'random' ? shuffle(permitted) : [source];
   if (!sources.length) return { ok: false, status: 503, error: 'No image source is configured' };
 
   const timeoutMs = config.imageFetchTimeoutMs || 8000;

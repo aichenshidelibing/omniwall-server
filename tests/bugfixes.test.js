@@ -95,11 +95,12 @@ describe('comprehensive bugfix regressions', () => {
     expect(d2.url).not.toBe(d1.url);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Kebab-case no-store=true bypasses cache
+    // Mandatory cache protection: even no-store=true cannot bypass server cache
     const r3 = await app.inject({ method: 'GET', url: '/api/random?preset=ocean-pack&no-store=true&info=true' });
     expect(r3.statusCode).toBe(200);
-    expect(JSON.parse(r3.body).cached).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(r3.body).cached).toBe(true);
+    expect(r3.headers['x-cache-policy']).toBe('mandatory');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await app.close();
     fetchMock.mockRestore();
@@ -718,6 +719,195 @@ describe('comprehensive bugfix regressions', () => {
     expect(clearAll.statusCode).toBe(200);
     const afterAllClear = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/cache', headers: { cookie } })).body);
     expect(afterAllClear.summary.dailyCount).toBe(0);
+
+    fetchMock.mockRestore();
+    await app.close();
+  });
+
+  it('tracks daily rotated source monitor logs, exposes public monitor & live IP quota, enforces mandatory cache on API keys, and supports full key application/approval/rotation/expiry/scopes', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({
+      config: { ...baseConfig, pixabayApiKey: 'test-key', apiRatePerMinute: 10, apiRatePerHour: 100, apiRatePerDay: 500 },
+      db,
+      logger: false
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const s = String(url);
+      if (s.includes('bing.com')) {
+        return new Response(JSON.stringify({ images: [{ url: '/bing1.jpg', copyright: 'Bing' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        hits: [
+          { largeImageURL: 'https://cdn.example.test/ocean1.jpg', tags: 'ocean', user: 'dan', user_id: 4, pageURL: 'https://pixabay.com/4' },
+          { largeImageURL: 'https://cdn.example.test/ocean2.jpg', tags: 'wave', user: 'eve', user_id: 5, pageURL: 'https://pixabay.com/5' }
+        ]
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+
+    const { cookie, csrf } = await loginAdmin(app);
+
+    // 1. Daily rotation of source_monitor_logs + public monitor summary
+    db.prepare("INSERT INTO source_monitor_logs(source,day,configured,reachable,status_code,latency_ms,error) VALUES('pixabay','2020-01-01',1,1,200,50,'')").run();
+    const monCheck = await app.inject({ method: 'POST', url: '/api/admin/sources/monitor/check', headers: { cookie, 'x-csrf-token': csrf } });
+    expect(monCheck.statusCode).toBe(200);
+    const oldRows = db.prepare("SELECT COUNT(*) AS cnt FROM source_monitor_logs WHERE day = '2020-01-01'").get().cnt;
+    expect(oldRows).toBe(0);
+
+    const pubMon = await app.inject({ method: 'GET', url: '/api/public/monitor' });
+    expect(pubMon.statusCode).toBe(200);
+    const pubMonData = JSON.parse(pubMon.body);
+    const pixMon = pubMonData.sources.find((s) => s.source === 'pixabay');
+    expect(pixMon).toMatchObject({ configured: true, reachable: true, uptimePercent: 100, totalChecks: 1, okChecks: 1 });
+    expect(pixMon.history).toHaveLength(1);
+
+    // 2. Public IP quota inspection (read-only)
+    const ip = '198.51.100.88';
+    const q0 = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/quota', remoteAddress: ip })).body);
+    expect(q0.windows.minute.used).toBe(0);
+    expect(q0.cache.mandatory).toBe(true);
+    await app.inject({ method: 'GET', url: '/api/random?source=pixabay&query=ocean&info=true', remoteAddress: ip });
+    const q1 = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/quota', remoteAddress: ip })).body);
+    const q1Again = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/quota', remoteAddress: ip })).body);
+    expect(q1.windows.minute.used).toBe(1);
+    expect(q1Again.windows.minute.used).toBe(1);
+
+    // 3. Self-service API key application -> admin approval -> claim -> ack
+    const applyRes = await app.inject({
+      method: 'POST',
+      url: '/api/public/api-key-requests',
+      remoteAddress: '198.51.100.89',
+      payload: {
+        applicantName: 'MyWallpaperApp',
+        contact: 'dev@example.test',
+        website: 'https://app.example.test',
+        purpose: 'Desktop wallpaper widget',
+        requestedDurationDays: 30
+      }
+    });
+    expect(applyRes.statusCode).toBe(201);
+    const applied = JSON.parse(applyRes.body);
+    expect(applied.applicationCode).toMatch(/^AK-[A-F0-9]{8}$/);
+    expect(applied.claimSecret).toBeTruthy();
+
+    const stPending = JSON.parse((await app.inject({
+      method: 'POST',
+      url: '/api/public/api-key-requests/status',
+      payload: { applicationCode: applied.applicationCode, claimSecret: applied.claimSecret }
+    })).body);
+    expect(stPending.application.status).toBe('pending');
+    expect(stPending.application.issuedKey).toBeNull();
+
+    const adminApps = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/api-key-requests', headers: { cookie } })).body);
+    expect(adminApps.counts.pending).toBe(1);
+
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/api-key-requests/${applied.id}/approve`,
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: {
+        unlimited: true,
+        expiresInDays: 30,
+        allowedSources: ['pixabay'],
+        allowedOrigins: ['app.example.test'],
+        reviewNote: 'Approved for 30 days'
+      }
+    });
+    expect(approveRes.statusCode).toBe(200);
+    const approved = JSON.parse(approveRes.body);
+    expect(approved.key).toMatch(/^owk_/);
+
+    // Claim issued key using applicationCode + claimSecret
+    const stApproved = JSON.parse((await app.inject({
+      method: 'POST',
+      url: '/api/public/api-key-requests/status',
+      payload: { applicationCode: applied.applicationCode, claimSecret: applied.claimSecret }
+    })).body);
+    expect(stApproved.application.status).toBe('approved');
+    expect(stApproved.application.issuedKey).toBe(approved.key);
+
+    // Ack clears temporary server copy
+    const ackRes = await app.inject({
+      method: 'POST',
+      url: '/api/public/api-key-requests/ack',
+      payload: { applicationCode: applied.applicationCode, claimSecret: applied.claimSecret }
+    });
+    expect(ackRes.statusCode).toBe(200);
+    const stAcked = JSON.parse((await app.inject({
+      method: 'POST',
+      url: '/api/public/api-key-requests/status',
+      payload: { applicationCode: applied.applicationCode, claimSecret: applied.claimSecret }
+    })).body);
+    expect(stAcked.application.issuedKey).toBeNull();
+
+    // 4. Enforce origin allowlist, source scope, mandatory cache (cannot bypass!), and call count
+    const badOrigin = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true',
+      headers: { 'x-api-key': approved.key, origin: 'https://evil.test' }
+    });
+    expect(badOrigin.statusCode).toBe(403);
+
+    const badSource = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=bing&info=true',
+      headers: { 'x-api-key': approved.key, origin: 'https://app.example.test' }
+    });
+    expect(badSource.statusCode).toBe(403);
+
+    // Populate cache for restricted key once, then try to force reload/noStore -> MUST still hit cache!
+    const callsBefore = fetchMock.mock.calls.length;
+    const firstKeyCall = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true',
+      headers: { 'x-api-key': approved.key, origin: 'https://app.example.test' }
+    });
+    expect(firstKeyCall.statusCode).toBe(200);
+    expect(firstKeyCall.headers['x-cache-policy']).toBe('mandatory');
+    const callsAfterFirst = fetchMock.mock.calls.length;
+    expect(callsAfterFirst).toBe(callsBefore + 1);
+
+    const bypassAttempt = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true&reload=true&noStore=true',
+      headers: { 'x-api-key': approved.key, origin: 'https://app.example.test', 'cache-control': 'no-cache, no-store' }
+    });
+    expect(bypassAttempt.statusCode).toBe(200);
+    expect(JSON.parse(bypassAttempt.body).cached).toBe(true);
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirst);
+
+    // 5. Key rotation invalidates old key immediately & expired key returns 401
+    const rotKey = await app.inject({
+      method: 'POST',
+      url: `/api/admin/api-keys/${approved.apiKeyId}/rotate`,
+      headers: { cookie, 'x-csrf-token': csrf }
+    });
+    expect(rotKey.statusCode).toBe(200);
+    const rotated = JSON.parse(rotKey.body);
+    const oldUse = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true',
+      headers: { 'x-api-key': approved.key, origin: 'https://app.example.test' }
+    });
+    expect(oldUse.statusCode).toBe(401);
+
+    const newUse = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true',
+      headers: { 'x-api-key': rotated.key, origin: 'https://app.example.test' }
+    });
+    expect(newUse.statusCode).toBe(200);
+
+    // Expire key and confirm 401 api_key_expired
+    db.prepare("UPDATE api_keys SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(approved.apiKeyId);
+    const expUse = await app.inject({
+      method: 'GET',
+      url: '/api/random?source=pixabay&query=ocean&info=true',
+      headers: { 'x-api-key': rotated.key, origin: 'https://app.example.test' }
+    });
+    expect(expUse.statusCode).toBe(401);
+    expect(JSON.parse(expUse.body).error).toBe('api_key_expired');
 
     fetchMock.mockRestore();
     await app.close();

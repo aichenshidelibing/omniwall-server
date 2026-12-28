@@ -40,6 +40,21 @@ export function createSecurityRepository(db) {
     return { allowed: true };
   });
 
+  const inspectRate = (key, limit, windowSeconds) => {
+    const now = Math.floor(Date.now() / 1000);
+    const row = selectStmt.get(key);
+    if (!row || now - row.window_started >= windowSeconds) {
+      return { used: 0, limit, remaining: limit, resetInSeconds: windowSeconds };
+    }
+    const used = Math.max(0, Number(row.count) || 0);
+    return {
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+      resetInSeconds: Math.max(1, windowSeconds - (now - row.window_started))
+    };
+  };
+
   return {
     db,
     audit(event, data = {}) {
@@ -47,6 +62,7 @@ export function createSecurityRepository(db) {
         .run(event, data.ipHash || '', data.username || '', JSON.stringify(data.metadata || {}));
     },
     allowRate,
-    allowRateMulti
+    allowRateMulti,
+    inspectRate
   };
 }

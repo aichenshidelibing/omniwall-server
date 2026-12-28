@@ -19,6 +19,36 @@ function originOf(url) {
   try { return new URL(url).origin; } catch { return ''; }
 }
 
+function hostOf(url) {
+  if (!url) return '';
+  try { return new URL(url).hostname.toLowerCase(); } catch {
+    return String(url).trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+  }
+}
+
+function parseJsonArray(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toLowerCase()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function matchesAllowedOrigin(request, allowedOrigins) {
+  if (!allowedOrigins.length) return true;
+  const candidate = request.headers.origin || request.headers.referer || '';
+  const reqHost = hostOf(candidate);
+  if (!reqHost) return false;
+  return allowedOrigins.some((rule) => {
+    const clean = hostOf(rule.replace(/^\*\./, ''));
+    if (!clean) return false;
+    if (rule.startsWith('*.')) return reqHost === clean || reqHost.endsWith(`.${clean}`);
+    return reqHost === clean;
+  });
+}
+
 function buildCsp(config) {
   const isCap = String(config.captchaProvider || '').toLowerCase() === 'cap';
   const capOrigin = originOf(config.capServerUrl);
@@ -98,27 +128,48 @@ export function registerSecurity(app, { db, config = {} }) {
       const presented = request.headers['x-api-key']
         || (typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ') ? request.headers.authorization.slice(7) : '');
       if (presented) {
-        const row = security.db.prepare('SELECT * FROM api_keys WHERE key_hash=? AND enabled=1')
+        const row = security.db.prepare('SELECT * FROM api_keys WHERE key_hash=?')
           .get(createHash('sha256').update(String(presented)).digest('hex'));
-        if (row && !isExpired(row.expires_at)) {
-          request.apiKey = row;
-          const rateKey = `key:${row.id}`;
-          const rateMax = row.unlimited ? Number(config.apiKeyAbuseRateMax || 600) : Number(row.rate_limit || perMinute);
-          const rateWindow = row.unlimited ? Number(config.apiKeyAbuseRateWindowSeconds || 60) : 60;
-          security.db.prepare('UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE id=?').run(row.id);
-          if (!security.allowRate(rateKey, rateMax, rateWindow)) {
-            reply.header('Retry-After', String(rateWindow));
-            const site = config.siteName || 'OmniWall';
-            const base = resolveSiteBaseUrl(config, request);
-            app.eventNotifier?.emit('api_key_abuse', {
-              dedupeKey: `key:${row.id}`,
-              subject: `[${site}] API 密钥过量使用告警：${row.name}`,
-              text: `[${site}] 检测到 API 密钥触发限流/过量使用\n站点网址: ${base}/\n密钥名称: ${row.name}\n密钥前缀: ${row.key_prefix}…\n模式: ${row.unlimited ? 'Unlimited 滥用保护' : '普通限额'}\n上限: ${rateMax} 次 / ${rateWindow}s\n来源 IP: ${clientIp(request)}\n请求路径: ${request.url}`
-            }).catch(() => {});
-            return reply.code(429).send({ error: 'rate_limited', window: 'api_key', limit: rateMax });
-          }
-          return;
+        if (!row || !row.enabled) {
+          return reply.code(401).send({ error: 'invalid_api_key' });
         }
+        if (isExpired(row.expires_at)) {
+          return reply.code(401).send({ error: 'api_key_expired', expiresAt: row.expires_at });
+        }
+        const allowedSources = parseJsonArray(row.allowed_sources);
+        const allowedOrigins = parseJsonArray(row.allowed_origins);
+        if (!matchesAllowedOrigin(request, allowedOrigins)) {
+          return reply.code(403).send({ error: 'api_key_origin_not_allowed' });
+        }
+        request.apiKey = { ...row, allowedSources, allowedOrigins };
+        const rateMax = row.unlimited ? Number(config.apiKeyAbuseRateMax || 600) : Number(row.rate_limit || perMinute);
+        const rateWindow = row.unlimited ? Number(config.apiKeyAbuseRateWindowSeconds || 60) : 60;
+        const checks = [{ name: 'api_key', key: `key:${row.id}`, limit: rateMax, windowSeconds: rateWindow }];
+        if (!row.unlimited && Number(row.daily_limit) > 0) {
+          checks.push({ name: 'api_key_daily', key: `key:day:${row.id}`, limit: Number(row.daily_limit), windowSeconds: 86400 });
+        }
+        const keyCheck = security.allowRateMulti(checks);
+        if (!keyCheck.allowed) {
+          reply.header('Retry-After', String(keyCheck.retryAfterSeconds));
+          const site = config.siteName || 'OmniWall';
+          const base = resolveSiteBaseUrl(config, request);
+          app.eventNotifier?.emit('api_key_abuse', {
+            dedupeKey: `key:${row.id}:${keyCheck.window}`,
+            subject: `[${site}] API 密钥过量使用告警：${row.name}`,
+            text: `[${site}] 检测到 API 密钥触发限流/过量使用\n站点网址: ${base}/\n密钥名称: ${row.name}\n密钥前缀: ${row.key_prefix}…\n模式: ${row.unlimited ? '近乎无限制（缓存保护）' : '自定义配额'}\n触发窗口: ${keyCheck.window}（上限 ${keyCheck.limit} 次）\n来源 IP: ${clientIp(request)}\n请求路径: ${request.url}`
+          }).catch(() => {});
+          return reply.code(429).send({
+            error: 'rate_limited',
+            window: keyCheck.window,
+            limit: keyCheck.limit,
+            retryAfterSeconds: keyCheck.retryAfterSeconds
+          });
+        }
+        security.db.prepare('UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP, request_count=COALESCE(request_count,0)+1, last_used_ip=? WHERE id=?')
+          .run(clientIp(request).slice(0, 80), row.id);
+        reply.header('X-API-Key-Tier', row.unlimited ? 'unlimited' : 'standard');
+        reply.header('X-Cache-Policy', 'mandatory');
+        return;
       }
 
       const ipHash = hashIp(clientIp(request), config.ipHashSalt || '');

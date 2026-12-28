@@ -9,9 +9,11 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerRandomRoutes } from './routes/random.js';
 import { registerNotificationRoutes } from './routes/notifications.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
-import { createAdminConfigRepository } from './db/repositories/admin-config.js';
+import { createAdminConfigRepository, decryptConfig } from './db/repositories/admin-config.js';
 import { registerSecurity } from './security.js';
+import { hashIp } from './db/repositories/security.js';
 import { createEventNotifier, resolveSiteBaseUrl } from './notifications/dispatcher.js';
+import { getTodayMonitorSummary, purgeOldMonitorLogs, runMonitorCheck } from './services/monitor-service.js';
 
 function sha256(value) {
   return createHash('sha256').update(String(value)).digest('hex');
@@ -25,6 +27,7 @@ function runMaintenance(db, logger) {
     db.prepare("DELETE FROM image_cache WHERE expires_at <= CURRENT_TIMESTAMP").run();
     db.prepare("DELETE FROM image_cache_pool WHERE expires_at <= CURRENT_TIMESTAMP").run();
     db.prepare("DELETE FROM recent_images WHERE expires_at <= CURRENT_TIMESTAMP").run();
+    purgeOldMonitorLogs(db);
     db.prepare('DELETE FROM rate_limits WHERE window_started < ?').run(nowSec - 172800);
     db.prepare('DELETE FROM security_audit WHERE id NOT IN (SELECT id FROM security_audit ORDER BY id DESC LIMIT 10000)').run();
   } catch (error) {
@@ -63,7 +66,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       }
     }
     try {
-      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay')").all() || [];
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay','sourceMonitorIntervalSeconds')").all() || [];
       const rowMap = new Map(rows.map((r) => [r.key, r.value]));
       if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
       if (!rowMap.has('publicBaseUrl')) runtimeConfig.publicBaseUrl = config.publicBaseUrl || '';
@@ -78,6 +81,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         if (k === 'apiRatePerMinute' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 10000) runtimeConfig.apiRatePerMinute = Number(val);
         if (k === 'apiRatePerHour' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 100000) runtimeConfig.apiRatePerHour = Number(val);
         if (k === 'apiRatePerDay' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 1000000) runtimeConfig.apiRatePerDay = Number(val);
+        if (k === 'sourceMonitorIntervalSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 60 && Number(val) <= 86400) runtimeConfig.sourceMonitorIntervalSeconds = Number(val);
       }
     } catch {}
   };
@@ -328,8 +332,147 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         perMinute: Number(runtimeConfig.apiRatePerMinute ?? runtimeConfig.apiRateMax ?? 30),
         perHour: Number(runtimeConfig.apiRatePerHour ?? 300),
         perDay: Number(runtimeConfig.apiRatePerDay ?? 1500)
+      },
+      sourceMonitorIntervalSeconds: Number(runtimeConfig.sourceMonitorIntervalSeconds || 600),
+      cacheTtlSeconds: Number(runtimeConfig.imageCacheTtlSeconds || 900)
+    };
+  });
+
+  app.get('/api/public/monitor', async () => getTodayMonitorSummary(db, runtimeConfig));
+
+  app.get('/api/public/quota', async (request) => {
+    const ip = request.ip || 'unknown';
+    const ipHash = hashIp(ip, runtimeConfig.ipHashSalt || '');
+    const perMinute = Math.max(1, Number(runtimeConfig.apiRatePerMinute ?? runtimeConfig.apiRateMax ?? 30));
+    const perHour = Math.max(1, Number(runtimeConfig.apiRatePerHour ?? 300));
+    const perDay = Math.max(1, Number(runtimeConfig.apiRatePerDay ?? 1500));
+    return {
+      ip,
+      windows: {
+        minute: app.security.inspectRate(`api:min:${ipHash}`, perMinute, 60),
+        hour: app.security.inspectRate(`api:hour:${ipHash}`, perHour, 3600),
+        day: app.security.inspectRate(`api:day:${ipHash}`, perDay, 86400)
+      },
+      cache: {
+        poolTtlSeconds: Number(runtimeConfig.imageCacheTtlSeconds || 900),
+        recentTtlSeconds: Number(runtimeConfig.imageRecentTtlSeconds || 300),
+        mandatory: true
+      },
+      apiKeyTier: {
+        unlimitedCeilPerMinute: Number(runtimeConfig.apiKeyAbuseRateMax || 600),
+        cacheMandatory: true
       }
     };
+  });
+
+  const keyCryptoRoot = () => runtimeConfig.adminPassword || runtimeConfig.ipHashSalt || 'omniwall';
+
+  app.post('/api/public/api-key-requests', async (request, reply) => {
+    const ip = request.ip || 'unknown';
+    const ipHash = hashIp(ip, runtimeConfig.ipHashSalt || '');
+    if (!app.security.allowRate(`keyreq:${ipHash}`, 3, 3600)) {
+      return reply.code(429).send({ ok: false, error: 'rate_limited' });
+    }
+    const passed = await verifyCaptchaIfEnabled(request, reply, 'api_key_request');
+    if (!passed) return;
+    const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
+    const applicantName = String(body.applicantName || '').trim();
+    const contact = String(body.contact || '').trim();
+    const website = String(body.website || '').trim();
+    const purpose = String(body.purpose || '').trim();
+    const dur = Number(body.requestedDurationDays ?? 30);
+    if (!applicantName || applicantName.length > 100) return reply.code(400).send({ ok: false, error: 'invalid_applicant_name' });
+    if (!contact || contact.length > 200) return reply.code(400).send({ ok: false, error: 'invalid_contact' });
+    if (website.length > 300) return reply.code(400).send({ ok: false, error: 'invalid_website' });
+    if (!purpose || purpose.length > 1000) return reply.code(400).send({ ok: false, error: 'invalid_purpose' });
+    if (!Number.isSafeInteger(dur) || dur < 0 || dur > 3650) return reply.code(400).send({ ok: false, error: 'invalid_duration' });
+
+    const applicationCode = `AK-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const claimSecret = randomBytes(16).toString('hex');
+    const claimHash = sha256(claimSecret);
+    const r = db.prepare(
+      'INSERT INTO api_key_applications(application_code,applicant_name,contact,website,purpose,requested_duration_days,claim_token_hash,ip_hash) VALUES(?,?,?,?,?,?,?,?)'
+    ).run(applicationCode, applicantName, contact, website, purpose, dur, claimHash, ipHash);
+
+    const site = runtimeConfig.siteName || 'OmniWall';
+    const base = resolveSiteBaseUrl(runtimeConfig, request);
+    app.eventNotifier?.emit('api_key_request', {
+      subject: `[${site}] 收到新的 API 密钥申请：${applicantName}`,
+      text: `[${site}] 收到新的用户 API 密钥申请\n申请单号: ${applicationCode}\n申请人/项目: ${applicantName}\n联系方式: ${contact}\n网站: ${website || '-'}\n期望有效期: ${dur === 0 ? '永久' : `${dur} 天`}\n用途说明: ${purpose.slice(0, 300)}\n站点网址: ${base}/\n请登录后台「API 密钥 -> 申请审批」审核签发。`
+    }).catch(() => {});
+
+    return reply.code(201).send({
+      ok: true,
+      id: r.lastInsertRowid,
+      applicationCode,
+      claimSecret,
+      status: 'pending'
+    });
+  });
+
+  app.post('/api/public/api-key-requests/status', async (request, reply) => {
+    const ipHash = hashIp(request.ip || 'unknown', runtimeConfig.ipHashSalt || '');
+    if (!app.security.allowRate(`keyreq_st:${ipHash}`, 30, 60)) {
+      return reply.code(429).send({ ok: false, error: 'rate_limited' });
+    }
+    const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
+    const code = String(body.applicationCode || '').trim().toUpperCase();
+    const secret = String(body.claimSecret || '').trim();
+    if (!code || !secret) return reply.code(400).send({ ok: false, error: 'code_and_secret_required' });
+    const row = db.prepare('SELECT * FROM api_key_applications WHERE application_code = ?').get(code);
+    if (!row || sha256(secret) !== row.claim_token_hash) {
+      return reply.code(404).send({ ok: false, error: 'application_not_found' });
+    }
+    let keyMeta = null;
+    if (row.issued_key_id) {
+      const k = db.prepare('SELECT key_prefix,enabled,unlimited,rate_limit,daily_limit,allowed_sources,expires_at,request_count,created_at FROM api_keys WHERE id = ?').get(row.issued_key_id);
+      if (k) {
+        let allowedSources = [];
+        try { allowedSources = JSON.parse(k.allowed_sources || '[]'); } catch {}
+        keyMeta = {
+          keyPrefix: k.key_prefix,
+          enabled: Boolean(k.enabled),
+          unlimited: Boolean(k.unlimited),
+          rateLimit: k.rate_limit,
+          dailyLimit: k.daily_limit,
+          allowedSources,
+          expiresAt: k.expires_at,
+          requestCount: Number(k.request_count || 0),
+          cacheMandatory: true
+        };
+      }
+    }
+    const issuedKey = row.status === 'approved' && row.issued_key_ciphertext
+      ? decryptConfig(row.issued_key_ciphertext, keyCryptoRoot())
+      : null;
+    return {
+      ok: true,
+      application: {
+        applicationCode: row.application_code,
+        applicantName: row.applicant_name,
+        requestedDurationDays: row.requested_duration_days,
+        status: row.status,
+        reviewNote: row.review_note || '',
+        createdAt: row.created_at,
+        reviewedAt: row.reviewed_at,
+        claimedAt: row.claimed_at,
+        keyMeta,
+        issuedKey
+      }
+    };
+  });
+
+  app.post('/api/public/api-key-requests/ack', async (request, reply) => {
+    const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
+    const code = String(body.applicationCode || '').trim().toUpperCase();
+    const secret = String(body.claimSecret || '').trim();
+    if (!code || !secret) return reply.code(400).send({ ok: false, error: 'code_and_secret_required' });
+    const row = db.prepare('SELECT id, claim_token_hash FROM api_key_applications WHERE application_code = ?').get(code);
+    if (!row || sha256(secret) !== row.claim_token_hash) {
+      return reply.code(404).send({ ok: false, error: 'application_not_found' });
+    }
+    db.prepare('UPDATE api_key_applications SET issued_key_ciphertext = NULL, claimed_at = CURRENT_TIMESTAMP WHERE id = ?').run(row.id);
+    return { ok: true };
   });
 
   registerRandomRoutes(app, { config: runtimeConfig, db });
@@ -346,8 +489,39 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   const maintenanceTimer = setInterval(() => runMaintenance(db, app.log), intervalMs);
   maintenanceTimer.unref?.();
 
+  let monitorTimer = null;
+  let monitorBootTimer = null;
+  const isTestEnv = Boolean(process.env.VITEST) || runtimeConfig.nodeEnv === 'test';
+  const scheduleNextMonitor = () => {
+    const ms = Math.max(60, Number(runtimeConfig.sourceMonitorIntervalSeconds || 600)) * 1000;
+    monitorTimer = setTimeout(async () => {
+      try {
+        await runMonitorCheck({ db, config: runtimeConfig, app });
+      } catch (err) {
+        app.log.warn({ err }, 'scheduled source monitor check failed');
+      } finally {
+        scheduleNextMonitor();
+      }
+    }, ms);
+    monitorTimer.unref?.();
+  };
+  if (!isTestEnv && db) {
+    monitorBootTimer = setTimeout(async () => {
+      try {
+        await runMonitorCheck({ db, config: runtimeConfig, app });
+      } catch (err) {
+        app.log.warn({ err }, 'initial source monitor check failed');
+      } finally {
+        scheduleNextMonitor();
+      }
+    }, 5000);
+    monitorBootTimer.unref?.();
+  }
+
   app.addHook('onClose', async () => {
     clearInterval(maintenanceTimer);
+    if (monitorBootTimer) clearTimeout(monitorBootTimer);
+    if (monitorTimer) clearTimeout(monitorTimer);
     db?.close();
   });
 

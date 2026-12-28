@@ -4,6 +4,7 @@ export const NOTIFICATION_EVENTS = {
   ip_blocked: { defaultEnabled: true, cooldownSeconds: 300 },
   source_down: { defaultEnabled: true, cooldownSeconds: 300 },
   api_key_abuse: { defaultEnabled: true, cooldownSeconds: 300 },
+  api_key_request: { defaultEnabled: true, cooldownSeconds: 0 },
   feedback_new: { defaultEnabled: true, cooldownSeconds: 0 }
 };
 

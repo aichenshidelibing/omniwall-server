@@ -50,6 +50,8 @@
       needTotp: false,
       notifySelected: 'telegram',
       cacheTab: 'pool',
+      keysSubTab: 'list',
+      editingKeyId: null,
       feedbackFilter: '',
       feedbackType: '',
       feedbackSearch: ''
@@ -817,7 +819,49 @@
     sync();
   }
 
-  /* ===================== PAGE: DOCS (PURE DETAILED API REFERENCE) ===================== */
+  function renderMonitorCardsHtml(list) {
+    const SLOTS = 24;
+    return (list || []).map((m) => {
+      const cls = !m.configured ? '' : m.reachable === true ? 'badge-ok' : m.reachable === false ? 'badge-err' : '';
+      const dotCls = !m.configured ? 'off' : m.reachable === true ? '' : m.reachable === false ? 'err' : 'off';
+      const label = !m.configured
+        ? t('admin.monitor.unset')
+        : m.reachable === true
+          ? `${t('admin.monitor.ok')} (${m.statusCode} · ${m.latencyMs}ms)`
+          : m.reachable === false
+            ? `${t('admin.monitor.fail')} (${m.error || m.statusCode || 'error'})`
+            : t('docs.monitorNoData');
+      const hist = Array.isArray(m.history) ? m.history.slice(-SLOTS) : [];
+      const pad = Math.max(0, SLOTS - hist.length);
+      const bars = [];
+      for (let i = 0; i < pad; i++) bars.push('<span class="uptime-tick empty"></span>');
+      for (const h of hist) {
+        const tip = `${h.checkedAt || ''} · ${h.reachable ? `OK ${h.statusCode || 200} (${h.latencyMs ?? 0}ms)` : `FAIL ${h.error || h.statusCode || ''}`}`;
+        bars.push(`<span class="uptime-tick ${h.reachable ? 'ok' : 'err'}" title="${esc(tip)}"></span>`);
+      }
+      const uptimeText = m.uptimePercent !== null && m.uptimePercent !== undefined ? `${m.uptimePercent}%` : '—';
+      const avgText = m.avgLatencyMs !== null && m.avgLatencyMs !== undefined ? `${m.avgLatencyMs}ms` : '—';
+      return `
+        <div class="monitor-card">
+          <div class="monitor-card-top">
+            <div class="row">
+              <span class="dot ${dotCls}"></span>
+              <strong>${esc(m.source.toUpperCase())}</strong>
+            </div>
+            <span class="badge ${cls}">${esc(label)}</span>
+          </div>
+          <div class="uptime-strip" aria-label="${esc(m.source)} uptime">${bars.join('')}</div>
+          <div class="monitor-stats-row">
+            <span>${esc(t('docs.monitorUptime'))}: <strong>${esc(uptimeText)}</strong></span>
+            <span>${esc(t('docs.monitorAvg'))}: <strong>${esc(avgText)}</strong></span>
+            <span>${esc(t('docs.monitorChecks'))}: <strong>${m.okChecks || 0}/${m.totalChecks || 0}</strong></span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  /* ===================== PAGE: DOCS (API REFERENCE + LIVE MONITOR + QUOTA + KEY APPLY) ===================== */
   function renderDocs(view) {
     const base = location.origin;
     const rl = store.pub.rateLimits || { perMinute: 30, perHour: 300, perDay: 1500 };
@@ -832,6 +876,78 @@
       cached: true
     }, null, 2);
 
+    const loadMyKeyApps = () => {
+      try {
+        const arr = JSON.parse(localStorage.getItem('omniwall_my_key_apps') || '[]');
+        return Array.isArray(arr) ? arr.slice(0, 6) : [];
+      } catch { return []; }
+    };
+    const saveMyKeyApp = (entry) => {
+      const list = loadMyKeyApps().filter((x) => x.code !== entry.code);
+      list.unshift(entry);
+      try { localStorage.setItem('omniwall_my_key_apps', JSON.stringify(list.slice(0, 6))); } catch {}
+    };
+    const renderRecentKeyApps = () => {
+      const list = loadMyKeyApps();
+      if (!list.length) return '';
+      return `
+        <div class="stack">
+          <small class="muted">${esc(t('docs.applyMyRecent'))}</small>
+          <div class="row">
+            ${list.map((it) => `<button type="button" class="btn btn-glass btn-sm" data-app-pick="${esc(it.code)}">${esc(it.code)} · ${esc((it.name || '').slice(0, 14))}</button>`).join('')}
+          </div>
+        </div>
+      `;
+    };
+
+    const formatDuration = (sec) => {
+      const s = Math.max(0, Number(sec) || 0);
+      if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+      if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s`;
+      return `${s}s`;
+    };
+
+    const renderCompareRows = (limits, keyCeil) => {
+      const min = Math.max(1, Number(limits.perMinute || 30));
+      const hr = Math.max(1, Number(limits.perHour || 300));
+      const day = Math.max(1, Number(limits.perDay || 1500));
+      const lowHours = Math.min(24, Number((day / 60).toFixed(1)));
+      const midMinsHour = Math.min(60, Math.floor(hr / 5));
+      const midHoursDay = Math.min(24, Number((day / 300).toFixed(1)));
+      const isZh = store.lang === 'zh';
+      return `
+        <tr>
+          <td><strong>${esc(t('docs.cmp.rate'))}</strong></td>
+          <td>${min} / min · ${hr} / h · ${day} / day</td>
+          <td><span class="badge badge-ok">${isZh ? `近乎无限制（默认防洪上限 ${keyCeil}/分）` : `Near-unlimited (${keyCeil}/min anti-flood ceiling)`}</span></td>
+        </tr>
+        <tr>
+          <td><strong>${esc(t('docs.cmp.lowPace'))}</strong></td>
+          <td>${isZh ? `每小时不限断，每天可持续约 ${lowHours} 小时（共 ${day} 次）` : `Continuous ~${lowHours} hrs/day (${day} reqs/day)`}</td>
+          <td>${isZh ? '24 小时全天候稳定调用' : '24/7 uninterrupted'}</td>
+        </tr>
+        <tr>
+          <td><strong>${esc(t('docs.cmp.midPace'))}</strong></td>
+          <td>${isZh ? `连续约 ${midMinsHour} 分钟触发小时限速；每天约可用 ${midHoursDay} 小时` : `Hits hourly cap after ~${midMinsHour} min; ~${midHoursDay} hrs/day total`}</td>
+          <td>${isZh ? '24 小时全天候稳定调用' : '24/7 uninterrupted'}</td>
+        </tr>
+        <tr>
+          <td><strong>${esc(t('docs.cmp.burst'))}</strong></td>
+          <td>${isZh ? `1 分钟超过 ${min} 次即返回 429` : `429 after ${min} req/min`}</td>
+          <td>${isZh ? `轻松承载每秒多次并发（最高 ${keyCeil}/分）` : `Handles high concurrency (up to ${keyCeil}/min)`}</td>
+        </tr>
+        <tr>
+          <td><strong>${esc(t('docs.cmp.cache'))}</strong></td>
+          <td colspan="2"><span class="badge badge-blue">${esc(t('docs.cmp.cacheVal'))}</span></td>
+        </tr>
+        <tr>
+          <td><strong>${esc(t('docs.cmp.scope'))}</strong></td>
+          <td>${esc(t('docs.cmp.scopeAnon'))}</td>
+          <td>${esc(t('docs.cmp.scopeKey'))}</td>
+        </tr>
+      `;
+    };
+
     view.innerHTML = `
       <div class="page-head">
         <div>
@@ -842,6 +958,134 @@
       </div>
 
       <div class="stack-lg">
+        <!-- LIVE SOURCE CONNECTIVITY MONITOR (PUBLIC) -->
+        <section class="lg-panel stack">
+          <div class="row-between">
+            <div>
+              <strong>${esc(t('docs.monitorTitle'))}</strong>
+              <p class="section-sub mt-8">${esc(t('docs.monitorDesc'))}</p>
+            </div>
+            <div class="row">
+              <span class="badge" id="docs-mon-meta">${esc(t('common.loading'))}</span>
+              <button type="button" class="btn btn-glass btn-sm" id="docs-mon-refresh">${esc(t('common.reload'))}</button>
+            </div>
+          </div>
+          <div class="monitor-grid" id="docs-mon-grid">
+            <div class="muted">${esc(t('common.loading'))}</div>
+          </div>
+        </section>
+
+        <!-- CURRENT IP LIVE QUOTA & TIER COMPARISON TABLE -->
+        <section class="lg-panel stack-lg">
+          <div class="row-between">
+            <div>
+              <strong>${esc(t('docs.quotaTitle'))}</strong>
+              <p class="section-sub mt-8">${esc(t('docs.quotaDesc'))}</p>
+            </div>
+            <div class="row">
+              <span class="badge badge-blue" id="docs-quota-ip">${esc(t('docs.quotaYourIp'))}: …</span>
+              <button type="button" class="btn btn-glass btn-sm" id="docs-quota-refresh">${esc(t('common.reload'))}</button>
+            </div>
+          </div>
+          <div class="quota-grid" id="docs-quota-grid">
+            <div class="muted">${esc(t('common.loading'))}</div>
+          </div>
+          <div class="stack">
+            <strong>${esc(t('docs.compareTitle'))}</strong>
+            <div class="table-wrap">
+              <table class="glass-table">
+                <thead>
+                  <tr>
+                    <th>${esc(t('docs.compareColItem'))}</th>
+                    <th>${esc(t('docs.compareColAnon'))}</th>
+                    <th>${esc(t('docs.compareColKey'))}</th>
+                  </tr>
+                </thead>
+                <tbody id="docs-compare-body">
+                  ${renderCompareRows(rl, 600)}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SELF-SERVICE API KEY APPLICATION & CLAIM CENTER -->
+        <section class="lg-panel stack-lg" id="docs-apply-section">
+          <div>
+            <strong>${esc(t('docs.applyTitle'))}</strong>
+            <p class="section-sub mt-8">${esc(t('docs.applyDesc'))}</p>
+          </div>
+          <div class="callout">${esc(t('docs.applyCacheNote'))}</div>
+          <div class="fb-layout">
+            <form class="provider-card" id="key-apply-form">
+              <div class="callout ok hidden stack" id="key-apply-receipt">
+                <strong>${esc(t('docs.applyReceiptTitle'))}</strong>
+                <div class="row-between">
+                  <span>${esc(t('docs.applyCode'))}: <strong id="ka-rc-code"></strong></span>
+                  <button type="button" class="btn btn-glass btn-sm" id="ka-copy-code">${esc(t('common.copy'))}</button>
+                </div>
+                <div class="row-between">
+                  <span>${esc(t('docs.applySecret'))}: <code id="ka-rc-secret"></code></span>
+                  <button type="button" class="btn btn-glass btn-sm" id="ka-copy-secret">${esc(t('common.copy'))}</button>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label>${esc(t('docs.applyName'))}</label>
+                  <input class="input" name="applicantName" maxlength="100" required placeholder="${esc(t('docs.applyNamePh'))}">
+                </div>
+                <div class="field">
+                  <label>${esc(t('docs.applyContact'))}</label>
+                  <input class="input" name="contact" maxlength="200" required placeholder="${esc(t('docs.applyContactPh'))}">
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label>${esc(t('docs.applyWebsite'))}</label>
+                  <input class="input" name="website" maxlength="300" placeholder="${esc(t('docs.applyWebsitePh'))}">
+                </div>
+                <div class="field">
+                  <label>${esc(t('docs.applyDuration'))}</label>
+                  <select class="select" name="requestedDurationDays">
+                    <option value="7">${esc(t('docs.dur.7'))}</option>
+                    <option value="30" selected>${esc(t('docs.dur.30'))}</option>
+                    <option value="90">${esc(t('docs.dur.90'))}</option>
+                    <option value="365">${esc(t('docs.dur.365'))}</option>
+                    <option value="0">${esc(t('docs.dur.0'))}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label>${esc(t('docs.applyPurpose'))}</label>
+                <textarea class="textarea fb-textarea-sm" name="purpose" maxlength="1000" required placeholder="${esc(t('docs.applyPurposePh'))}"></textarea>
+              </div>
+              ${isCaptchaEnabledUi() ? `
+                <div class="field">
+                  <label>${esc(t('feedback.captcha'))} (${esc(store.pub.captchaProvider === 'turnstile' ? 'Cloudflare Turnstile' : 'CAP')})</label>
+                  <div class="captcha-host" id="ka-cap-host"></div>
+                </div>
+              ` : ''}
+              <div class="row">
+                <button type="submit" class="btn btn-primary" id="ka-submit">${esc(t('docs.applySubmit'))}</button>
+              </div>
+            </form>
+
+            <aside class="provider-card">
+              <div>
+                <strong>${esc(t('docs.applyTrackTitle'))}</strong>
+                <p class="provider-desc mt-8">${esc(t('docs.applyTrackDesc'))}</p>
+              </div>
+              <form class="stack" id="key-track-form">
+                <input class="input" id="ka-track-code" name="applicationCode" placeholder="AK-XXXXXXXX" required>
+                <input class="input" id="ka-track-secret" name="claimSecret" placeholder="${esc(t('docs.applySecret'))}" required>
+                <button type="submit" class="btn btn-primary btn-sm">${esc(t('docs.applyTrackBtn'))}</button>
+              </form>
+              <div id="ka-recent">${renderRecentKeyApps()}</div>
+              <div id="ka-track-result" class="stack hidden"></div>
+            </aside>
+          </div>
+        </section>
+
         <section class="lg-panel stack">
           <strong>${esc(t('docs.endpointsTitle'))}</strong>
           <div class="table-wrap">
@@ -985,6 +1229,190 @@ Retry-After: 42
         </section>
       </div>
     `;
+
+    const loadDocsMonitor = async () => {
+      const grid = $('#docs-mon-grid');
+      const meta = $('#docs-mon-meta');
+      const { ok, data } = await fetchJson('/api/public/monitor');
+      if (!ok || !data) return;
+      if (meta) meta.textContent = `${t('docs.monitorDay')}: ${data.day} · ${t('docs.monitorInterval')}: ${formatDuration(data.intervalSeconds)}`;
+      if (grid) grid.innerHTML = renderMonitorCardsHtml(data.sources || []);
+    };
+
+    const loadDocsQuota = async () => {
+      const grid = $('#docs-quota-grid');
+      const ipBadge = $('#docs-quota-ip');
+      const cmpBody = $('#docs-compare-body');
+      const { ok, data } = await fetchJson('/api/public/quota');
+      if (!ok || !data) return;
+      if (ipBadge) ipBadge.textContent = `${t('docs.quotaYourIp')}: ${data.ip}`;
+      const wins = [
+        { key: 'minute', label: t('docs.rate.min'), w: data.windows.minute },
+        { key: 'hour', label: t('docs.rate.hour'), w: data.windows.hour },
+        { key: 'day', label: t('docs.rate.day'), w: data.windows.day }
+      ];
+      if (grid) {
+        grid.innerHTML = wins.map(({ label, w }) => {
+          const ratio = w.limit > 0 ? w.used / w.limit : 0;
+          const mCls = ratio >= 0.9 ? 'danger' : ratio >= 0.7 ? 'warn' : '';
+          return `
+            <div class="quota-card">
+              <div class="row-between">
+                <strong>${esc(label)}</strong>
+                <span class="badge ${ratio >= 0.9 ? 'badge-err' : ratio >= 0.7 ? 'badge-warn' : 'badge-ok'}">${w.used} / ${w.limit}</span>
+              </div>
+              <progress class="quota-meter ${mCls}" value="${w.used}" max="${w.limit}"></progress>
+              <div class="row-between">
+                <small class="muted">${esc(t('docs.quotaRemain'))}: <strong>${w.remaining}</strong></small>
+                <small class="muted">${esc(t('docs.quotaReset'))}: ${esc(formatDuration(w.resetInSeconds))}</small>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+      if (cmpBody) {
+        cmpBody.innerHTML = renderCompareRows(
+          { perMinute: data.windows.minute.limit, perHour: data.windows.hour.limit, perDay: data.windows.day.limit },
+          data.apiKeyTier?.unlimitedCeilPerMinute || 600
+        );
+      }
+    };
+
+    loadDocsMonitor();
+    loadDocsQuota();
+    $('#docs-mon-refresh')?.addEventListener('click', loadDocsMonitor);
+    $('#docs-quota-refresh')?.addEventListener('click', loadDocsQuota);
+
+    const applyCaptcha = mountCaptchaWidget($('#ka-cap-host'));
+    let lastApp = { code: '', secret: '' };
+    $('#ka-copy-code')?.addEventListener('click', () => lastApp.code && copyText(lastApp.code));
+    $('#ka-copy-secret')?.addEventListener('click', () => lastApp.secret && copyText(lastApp.secret));
+
+    const checkAppStatus = async (code, secret) => {
+      const c = String(code || '').trim().toUpperCase();
+      const s = String(secret || '').trim();
+      if (!c || !s) return;
+      const cin = $('#ka-track-code'); const sin = $('#ka-track-secret');
+      if (cin) cin.value = c;
+      if (sin) sin.value = s;
+      const box = $('#ka-track-result');
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="muted">${esc(t('common.loading'))}</div>`;
+      const { ok, data } = await fetchJson('/api/public/api-key-requests/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ applicationCode: c, claimSecret: s })
+      });
+      if (!ok || !data.application) {
+        box.innerHTML = `<div class="callout warn">${esc(t('docs.applyNotFound'))}</div>`;
+        return;
+      }
+      const ap = data.application;
+      const stCls = ap.status === 'approved' ? 'badge-ok' : ap.status === 'rejected' ? 'badge-err' : 'badge-warn';
+      const stTxt = ap.status === 'approved' ? t('docs.applyStatusApproved') : ap.status === 'rejected' ? t('docs.applyStatusRejected') : t('docs.applyStatusPending');
+      box.innerHTML = `
+        <div class="provider-card">
+          <div class="row-between">
+            <strong>${esc(ap.applicationCode)} · ${esc(ap.applicantName)}</strong>
+            <span class="badge ${stCls}">${esc(stTxt)}</span>
+          </div>
+          ${ap.reviewNote ? `<div class="callout">${esc(ap.reviewNote)}</div>` : ''}
+          ${ap.status === 'approved' && ap.issuedKey ? `
+            <div class="callout ok stack">
+              <strong>${esc(t('docs.applyIssuedTitle'))}</strong>
+              <div class="code-box">${esc(ap.issuedKey)}</div>
+              <div class="row">
+                <button type="button" class="btn btn-primary btn-sm" id="ka-copy-issued">${esc(t('common.copy'))}</button>
+                <button type="button" class="btn btn-glass btn-sm" id="ka-copy-curl">${esc(t('admin.keyCopyCurl'))}</button>
+                <button type="button" class="btn btn-danger btn-sm" id="ka-ack-issued">${esc(t('docs.applyAckBtn'))}</button>
+              </div>
+            </div>
+          ` : ap.status === 'approved' ? `<p class="muted">${esc(t('docs.applyClaimedHint'))}</p>` : ''}
+          ${ap.keyMeta ? `
+            <div class="key-meta-grid">
+              <span>${esc(t('admin.keyExpiresIn'))}: <strong>${esc(ap.keyMeta.expiresAt ? ap.keyMeta.expiresAt.slice(0, 10) : t('admin.keyNeverExpires'))}</strong></span>
+              <span>${esc(t('admin.keyCalls'))}: <strong>${ap.keyMeta.requestCount}</strong></span>
+              <span class="badge badge-blue">${esc(t('admin.keyCacheBadge'))}</span>
+            </div>
+          ` : ''}
+        </div>
+      `;
+      $('#ka-copy-issued')?.addEventListener('click', () => copyText(ap.issuedKey));
+      $('#ka-copy-curl')?.addEventListener('click', () => copyText(`curl -H "X-API-Key: ${ap.issuedKey}" "${base}/api/random?info=true"`));
+      $('#ka-ack-issued')?.addEventListener('click', async () => {
+        const ackRes = await fetchJson('/api/public/api-key-requests/ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ applicationCode: c, claimSecret: s })
+        });
+        if (ackRes.ok) {
+          toast(t('docs.applyAckDone'), 'ok');
+          checkAppStatus(c, s);
+        }
+      });
+    };
+
+    $('#key-apply-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const capTok = applyCaptcha.getToken();
+      if (isCaptchaEnabledUi() && !capTok) {
+        toast(t('feedback.captchaMissing'), 'err');
+        return;
+      }
+      const f = new FormData(e.target);
+      const btn = $('#ka-submit');
+      if (btn) { btn.disabled = true; btn.textContent = t('docs.applySubmitting'); }
+      try {
+        const { ok, data } = await fetchJson('/api/public/api-key-requests', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(capTok ? { 'x-captcha-token': capTok } : {})
+          },
+          body: JSON.stringify({
+            applicantName: String(f.get('applicantName') || '').trim(),
+            contact: String(f.get('contact') || '').trim(),
+            website: String(f.get('website') || '').trim(),
+            purpose: String(f.get('purpose') || '').trim(),
+            requestedDurationDays: Number(f.get('requestedDurationDays') ?? 30)
+          })
+        });
+        if (!ok) {
+          toast(data.error || 'Submit failed', 'err');
+          applyCaptcha.reset();
+          return;
+        }
+        lastApp = { code: data.applicationCode, secret: data.claimSecret };
+        saveMyKeyApp({ code: data.applicationCode, secret: data.claimSecret, name: String(f.get('applicantName') || '').trim() });
+        const rc = $('#key-apply-receipt');
+        const rcc = $('#ka-rc-code');
+        const rcs = $('#ka-rc-secret');
+        if (rcc) rcc.textContent = data.applicationCode;
+        if (rcs) rcs.textContent = data.claimSecret;
+        rc?.classList.remove('hidden');
+        const recBox = $('#ka-recent');
+        if (recBox) recBox.innerHTML = renderRecentKeyApps();
+        toast(t('docs.applySuccess'), 'ok');
+        e.target.reset();
+        applyCaptcha.reset();
+        checkAppStatus(data.applicationCode, data.claimSecret);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = t('docs.applySubmit'); }
+      }
+    });
+
+    $('#key-track-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      checkAppStatus(f.get('applicationCode'), f.get('claimSecret'));
+    });
+    $('#ka-recent')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-app-pick]');
+      if (!btn) return;
+      const found = loadMyKeyApps().find((x) => x.code === btn.dataset.appPick);
+      if (found) checkAppStatus(found.code, found.secret);
+    });
   }
 
   /* ===================== PAGE: FEEDBACK (TURNSTILE + REAL CAP WIDGET!) ===================== */
@@ -1481,26 +1909,6 @@ Retry-After: 42
           adminApi('/api/admin/sources/monitor')
         ]);
         const fullEp = ep.available && ep.path ? `${location.origin}${ep.path}` : '';
-        const renderMonitorCards = (list) => list.map((m) => {
-          const cls = !m.configured ? '' : m.reachable === true ? 'badge-ok' : m.reachable === false ? 'badge-err' : '';
-          const dotCls = !m.configured ? 'off' : m.reachable === true ? '' : m.reachable === false ? 'err' : 'off';
-          const label = !m.configured
-            ? t('admin.monitor.unset')
-            : m.reachable === true
-              ? `${t('admin.monitor.ok')} (${m.statusCode} · ${m.latencyMs}ms)`
-              : m.reachable === false
-                ? `${t('admin.monitor.fail')} (${m.error || m.statusCode || 'error'})`
-                : t('admin.monitor.unchecked');
-          return `
-            <div class="monitor-card">
-              <div class="row">
-                <span class="dot ${dotCls}"></span>
-                <strong>${esc(m.source.toUpperCase())}</strong>
-              </div>
-              <span class="badge ${cls}">${esc(label)}</span>
-            </div>
-          `;
-        }).join('');
 
         body.innerHTML = `
           <div class="lg-panel stack">
@@ -1523,11 +1931,11 @@ Retry-After: 42
             <div class="row-between">
               <div>
                 <strong>${esc(t('admin.monitor.title'))}</strong>
-                <p class="section-sub mt-8">${esc(t('admin.monitor.desc'))}</p>
+                <p class="section-sub mt-8">${esc(t('admin.monitor.desc'))} (${esc(t('docs.monitorDay'))}: ${esc(mon.day || '')} · ${esc(t('docs.monitorInterval'))}: ${Math.round((mon.intervalSeconds || 600) / 60)}m)</p>
               </div>
               <button type="button" class="btn btn-primary btn-sm" id="mon-check-all">${esc(t('admin.monitor.checkAll'))}</button>
             </div>
-            <div class="monitor-grid" id="mon-grid">${renderMonitorCards(mon.sources || [])}</div>
+            <div class="monitor-grid" id="mon-grid">${renderMonitorCardsHtml(mon.sources || [])}</div>
           </div>
 
           <div class="lg-panel stack">
@@ -1558,7 +1966,7 @@ Retry-After: 42
           try {
             const res = await adminApi('/api/admin/sources/monitor/check', { method: 'POST' });
             const grid = $('#mon-grid');
-            if (grid) grid.innerHTML = renderMonitorCards(res.sources || []);
+            if (grid) grid.innerHTML = renderMonitorCardsHtml(res.sources || []);
           } catch (err) {
             toast(err.message, 'err');
           } finally {
@@ -1788,6 +2196,7 @@ Retry-After: 42
           ip_blocked: true,
           source_down: true,
           api_key_abuse: true,
+          api_key_request: true,
           feedback_new: true,
           ...(events || {})
         };
@@ -1797,6 +2206,7 @@ Retry-After: 42
           'ip_blocked',
           'source_down',
           'api_key_abuse',
+          'api_key_request',
           'feedback_new'
         ];
         const channels = [
@@ -1983,61 +2393,270 @@ Retry-After: 42
         return;
       }
 
-      /* ---- API KEYS ---- */
+      /* ---- PRO API KEYS & APPLICATIONS APPROVAL CENTER ---- */
       if (tab === 'keys') {
-        const d = await adminApi('/api/admin/api-keys');
+        const [d, appData] = await Promise.all([
+          adminApi('/api/admin/api-keys'),
+          adminApi('/api/admin/api-key-requests')
+        ]);
+        const keys = d.apiKeys || [];
+        const apps = appData.applications || [];
+        const appCounts = appData.counts || { total: apps.length, pending: 0, approved: 0, rejected: 0 };
+        const activeCount = keys.filter((k) => k.enabled && !k.expired).length;
+        const totalCalls = keys.reduce((acc, k) => acc + Number(k.request_count || 0), 0);
+        const subTab = store.admin.keysSubTab === 'apps' ? 'apps' : 'list';
+        const ALL_SRC = ['pixabay', 'unsplash', 'pexels', 'bing'];
+
+        const formatExpiryBadge = (k) => {
+          if (!k.expires_at) return `<span class="badge">${esc(t('admin.keyNeverExpires'))}</span>`;
+          if (k.expired) return `<span class="badge badge-err">${esc(t('admin.keyExpired'))} (${esc(k.expires_at.slice(0, 10))})</span>`;
+          const daysLeft = Math.max(0, Math.ceil((Date.parse(k.expires_at) - Date.now()) / 86400000));
+          return `<span class="badge ${daysLeft <= 7 ? 'badge-warn' : ''}">${esc(t('admin.keyExpiresIn'))}: ${esc(k.expires_at.slice(0, 10))} (${daysLeft}d)</span>`;
+        };
+
         body.innerHTML = `
           <div class="lg-panel stack-lg">
-            <div>
-              <h2 class="section-title">${esc(t('admin.keysTitle'))}</h2>
-              <p class="section-sub">${esc(t('admin.keysDesc'))}</p>
+            <div class="row-between">
+              <div>
+                <h2 class="section-title">${esc(t('admin.keysTitle'))}</h2>
+                <p class="section-sub">${esc(t('admin.keysDesc'))}</p>
+              </div>
+              <div class="segmented" id="keys-sub-seg">
+                <button type="button" class="seg-btn ${subTab === 'list' ? 'active' : ''}" data-ksub="list">${esc(t('admin.keysTabList'))} (${keys.length})</button>
+                <button type="button" class="seg-btn ${subTab === 'apps' ? 'active' : ''}" data-ksub="apps">${esc(t('admin.keysTabApps'))} (${appCounts.pending})</button>
+              </div>
             </div>
+
+            <div class="stat-grid">
+              <div class="stat-tile clickable" data-ksub-tile="list"><strong>${keys.length}</strong><span>${esc(t('admin.keysStatTotal'))}</span></div>
+              <div class="stat-tile clickable" data-ksub-tile="list"><strong>${activeCount}</strong><span>${esc(t('admin.keysStatActive'))}</span></div>
+              <div class="stat-tile"><strong>${totalCalls}</strong><span>${esc(t('admin.keysStatCalls'))}</span></div>
+              <div class="stat-tile clickable" data-ksub-tile="apps"><strong>${appCounts.pending}</strong><span>${esc(t('admin.keysStatPending'))}</span></div>
+            </div>
+
             ${store.admin.createdKey ? `
               <div class="callout ok stack">
                 <strong>${esc(t('admin.newKeyWarn'))}</strong>
                 <div class="code-box">${esc(store.admin.createdKey)}</div>
-                <div class="row"><button type="button" class="btn btn-glass btn-sm" id="copy-new-key">${esc(t('common.copy'))}</button></div>
+                <div class="row">
+                  <button type="button" class="btn btn-primary btn-sm" id="copy-new-key">${esc(t('common.copy'))}</button>
+                  <button type="button" class="btn btn-glass btn-sm" id="copy-new-key-curl">${esc(t('admin.keyCopyCurl'))}</button>
+                </div>
               </div>
             ` : ''}
-            <form class="provider-card" id="ad-key-form">
-              <div class="grid-2">
-                <div class="field"><label>${esc(t('admin.keyName'))}</label><input class="input" name="name" required placeholder="my-blog"></div>
-                <div class="field"><label>${esc(t('admin.keyLimit'))}</label><input class="input" name="rateLimit" type="number" min="1" max="1000000" placeholder="120"></div>
-              </div>
-              <div class="row-between">
-                <label class="ios-switch"><input type="checkbox" name="unlimited"><span>${esc(t('admin.keyUnlimited'))}</span></label>
-                <button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.createKey'))}</button>
-              </div>
-            </form>
-            <div class="stack">
-              ${d.apiKeys.map((k) => `
-                <div class="item-row">
-                  <div class="item-row-main">
-                    <div class="row">
-                      <strong>${esc(k.name)}</strong>
-                      <span class="badge ${k.enabled ? 'badge-ok' : 'badge-warn'}">${esc(k.enabled ? t('admin.enabled') : t('admin.disabled'))}</span>
-                      ${k.unlimited ? '<span class="badge badge-blue">unlimited</span>' : ''}
-                    </div>
-                    <p>${esc(k.key_prefix)}… · limit: ${k.rate_limit ?? 'default'}</p>
+
+            ${subTab === 'list' ? `
+              <form class="provider-card" id="ad-key-form">
+                <div class="grid-2">
+                  <div class="field"><label>${esc(t('admin.keyName'))}</label><input class="input" name="name" required placeholder="my-blog-prod"></div>
+                  <div class="field"><label>${esc(t('admin.keyDesc'))}</label><input class="input" name="description" placeholder="${esc(t('admin.keyDescPh'))}"></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field"><label>${esc(t('admin.keyLimit'))}</label><input class="input" name="rateLimit" type="number" min="1" max="1000000" placeholder="120"></div>
+                  <div class="field"><label>${esc(t('admin.keyDailyLimit'))}</label><input class="input" name="dailyLimit" type="number" min="1" max="100000000" placeholder="10000"></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>${esc(t('admin.keyExpiry'))}</label>
+                    <select class="select" name="expiresInDays">
+                      <option value="0">${esc(t('docs.dur.0'))}</option>
+                      <option value="7">${esc(t('docs.dur.7'))}</option>
+                      <option value="30" selected>${esc(t('docs.dur.30'))}</option>
+                      <option value="90">${esc(t('docs.dur.90'))}</option>
+                      <option value="365">${esc(t('docs.dur.365'))}</option>
+                    </select>
                   </div>
-                  <div class="row">
-                    <button type="button" class="btn btn-glass btn-sm" data-toggle-key="${k.id}" data-next="${k.enabled ? 0 : 1}">${esc(k.enabled ? t('admin.disable') : t('admin.enable'))}</button>
-                    <button type="button" class="btn btn-danger btn-sm" data-del-key="${k.id}">${esc(t('admin.revoke'))}</button>
+                  <div class="field">
+                    <label>${esc(t('admin.keyCustomExpiry'))}</label>
+                    <input class="input" name="expiresAt" type="datetime-local">
                   </div>
                 </div>
-              `).join('') || `<p class="muted">${esc(t('admin.emptyKeys'))}</p>`}
-            </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>${esc(t('admin.keySources'))}</label>
+                    <div class="chip-check-row">
+                      ${ALL_SRC.map((s) => `<label class="chip-check"><input type="checkbox" name="allowedSources" value="${s}"><span>${s.toUpperCase()}</span></label>`).join('')}
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label>${esc(t('admin.keyOrigins'))}</label>
+                    <input class="input" name="allowedOrigins" placeholder="${esc(t('admin.keyOriginsPh'))}">
+                  </div>
+                </div>
+                <div class="row-between">
+                  <label class="ios-switch"><input type="checkbox" name="unlimited" checked><span>${esc(t('admin.keyUnlimited'))}</span></label>
+                  <button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.createKey'))}</button>
+                </div>
+              </form>
+
+              <div class="stack">
+                ${keys.map((k) => {
+                  const isEditing = store.admin.editingKeyId === k.id;
+                  const srcList = Array.isArray(k.allowed_sources) ? k.allowed_sources : [];
+                  const oriList = Array.isArray(k.allowed_origins) ? k.allowed_origins : [];
+                  return `
+                    <div class="provider-card">
+                      <div class="row-between">
+                        <div class="row">
+                          <strong>${esc(k.name)}</strong>
+                          <span class="badge ${!k.enabled ? 'badge-warn' : k.expired ? 'badge-err' : 'badge-ok'}">${esc(!k.enabled ? t('admin.disabled') : k.expired ? t('admin.keyExpired') : t('admin.enabled'))}</span>
+                          ${k.unlimited ? '<span class="badge badge-blue">unlimited</span>' : `<span class="badge">${k.rate_limit ?? 'default'}/m${k.daily_limit ? ` · ${k.daily_limit}/d` : ''}</span>`}
+                          <span class="badge badge-blue">${esc(t('admin.keyCacheBadge'))}</span>
+                          ${formatExpiryBadge(k)}
+                        </div>
+                        <div class="row">
+                          <button type="button" class="btn btn-glass btn-sm" data-edit-key="${k.id}">${esc(t('admin.keyEdit'))}</button>
+                          <button type="button" class="btn btn-glass btn-sm" data-rotate-key="${k.id}">${esc(t('admin.keyRotate'))}</button>
+                          <button type="button" class="btn btn-glass btn-sm" data-toggle-key="${k.id}" data-next="${k.enabled ? 0 : 1}">${esc(k.enabled ? t('admin.disable') : t('admin.enable'))}</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-del-key="${k.id}">${esc(t('admin.revoke'))}</button>
+                        </div>
+                      </div>
+                      ${k.description ? `<p class="provider-desc">${esc(k.description)}</p>` : ''}
+                      <div class="key-meta-grid">
+                        <span>Prefix: <code>${esc(k.key_prefix)}…</code></span>
+                        <span>${esc(t('admin.keyCalls'))}: <strong>${k.request_count}</strong></span>
+                        <span>${esc(t('admin.keyLastUsed'))}: ${esc(k.last_used_at || t('admin.keyNeverUsed'))}${k.last_used_ip ? ` (${esc(k.last_used_ip)})` : ''}</span>
+                        ${srcList.length ? `<span>Sources: ${esc(srcList.join(', '))}</span>` : ''}
+                        ${oriList.length ? `<span>Origins: ${esc(oriList.join(', '))}</span>` : ''}
+                        ${k.applicant_contact ? `<span>${esc(t('feedback.contact'))}: ${esc(k.applicant_contact)}</span>` : ''}
+                      </div>
+                      ${isEditing ? `
+                        <form class="key-edit-panel" data-key-edit-form="${k.id}">
+                          <div class="grid-2">
+                            <div class="field"><label>${esc(t('admin.keyName'))}</label><input class="input" name="name" value="${esc(k.name)}" required></div>
+                            <div class="field"><label>${esc(t('admin.keyDesc'))}</label><input class="input" name="description" value="${esc(k.description || '')}"></div>
+                          </div>
+                          <div class="grid-3">
+                            <div class="field"><label>${esc(t('admin.keyLimit'))}</label><input class="input" name="rateLimit" type="number" min="1" value="${esc(k.rate_limit ?? '')}"></div>
+                            <div class="field"><label>${esc(t('admin.keyDailyLimit'))}</label><input class="input" name="dailyLimit" type="number" min="1" value="${esc(k.daily_limit ?? '')}"></div>
+                            <div class="field">
+                              <label>${esc(t('admin.keyExpiry'))}</label>
+                              <select class="select" name="expiresInDays">
+                                <option value="">(Keep current)</option>
+                                <option value="7">+7d</option>
+                                <option value="30">+30d</option>
+                                <option value="90">+90d</option>
+                                <option value="365">+365d</option>
+                                <option value="0">${esc(t('docs.dur.0'))}</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div class="grid-2">
+                            <div class="field">
+                              <label>${esc(t('admin.keySources'))}</label>
+                              <div class="chip-check-row">
+                                ${ALL_SRC.map((s) => `<label class="chip-check"><input type="checkbox" name="allowedSources" value="${s}" ${srcList.includes(s) ? 'checked' : ''}><span>${s.toUpperCase()}</span></label>`).join('')}
+                              </div>
+                            </div>
+                            <div class="field">
+                              <label>${esc(t('admin.keyOrigins'))}</label>
+                              <input class="input" name="allowedOrigins" value="${esc(oriList.join(', '))}">
+                            </div>
+                          </div>
+                          <div class="row-between">
+                            <label class="ios-switch"><input type="checkbox" name="unlimited" ${k.unlimited ? 'checked' : ''}><span>${esc(t('admin.keyUnlimited'))}</span></label>
+                            <button type="submit" class="btn btn-primary btn-sm">${esc(t('common.save'))}</button>
+                          </div>
+                        </form>
+                      ` : ''}
+                    </div>
+                  `;
+                }).join('') || `<p class="muted">${esc(t('admin.emptyKeys'))}</p>`}
+              </div>
+            ` : `
+              <div class="stack">
+                ${apps.map((ap) => {
+                  const stCls = ap.status === 'approved' ? 'badge-ok' : ap.status === 'rejected' ? 'badge-err' : 'badge-warn';
+                  const stTxt = ap.status === 'approved' ? t('docs.applyStatusApproved') : ap.status === 'rejected' ? t('docs.applyStatusRejected') : t('docs.applyStatusPending');
+                  return `
+                    <form class="provider-card" data-app-review="${ap.id}">
+                      <div class="row-between">
+                        <div class="row">
+                          <strong>${esc(ap.application_code)} · ${esc(ap.applicant_name)}</strong>
+                          <span class="badge ${stCls}">${esc(stTxt)}</span>
+                          <span class="badge">${esc(ap.requested_duration_days === 0 ? t('docs.dur.0') : `${ap.requested_duration_days}d`)}</span>
+                        </div>
+                        <span class="field-hint">${esc(ap.created_at || '')}</span>
+                      </div>
+                      <p class="ticket-content">${esc(ap.purpose)}</p>
+                      <div class="ticket-meta">
+                        <span>${esc(t('feedback.contact'))}: <strong>${esc(ap.contact)}</strong></span>
+                        ${ap.website ? `<span>URL: ${esc(ap.website)}</span>` : ''}
+                        ${ap.reviewed_at ? `<span>Reviewed: ${esc(ap.reviewed_at)}</span>` : ''}
+                      </div>
+                      ${ap.status === 'pending' ? `
+                        <div class="key-edit-panel">
+                          <div class="grid-3">
+                            <div class="field">
+                              <label>${esc(t('admin.keyExpiry'))}</label>
+                              <select class="select" name="expiresInDays">
+                                <option value="7" ${ap.requested_duration_days === 7 ? 'selected' : ''}>${esc(t('docs.dur.7'))}</option>
+                                <option value="30" ${ap.requested_duration_days === 30 ? 'selected' : ''}>${esc(t('docs.dur.30'))}</option>
+                                <option value="90" ${ap.requested_duration_days === 90 ? 'selected' : ''}>${esc(t('docs.dur.90'))}</option>
+                                <option value="365" ${ap.requested_duration_days === 365 ? 'selected' : ''}>${esc(t('docs.dur.365'))}</option>
+                                <option value="0" ${ap.requested_duration_days === 0 ? 'selected' : ''}>${esc(t('docs.dur.0'))}</option>
+                              </select>
+                            </div>
+                            <div class="field">
+                              <label>${esc(t('admin.keyOrigins'))}</label>
+                              <input class="input" name="allowedOrigins" placeholder="${esc(t('admin.keyOriginsPh'))}">
+                            </div>
+                            <div class="field">
+                              <label>${esc(t('admin.appReviewNote'))}</label>
+                              <input class="input" name="reviewNote" placeholder="${esc(t('admin.appReviewNotePh'))}">
+                            </div>
+                          </div>
+                          <div class="row-between">
+                            <label class="ios-switch"><input type="checkbox" name="unlimited" checked><span>${esc(t('admin.keyUnlimited'))}</span></label>
+                            <div class="row">
+                              <button type="submit" class="btn btn-primary btn-sm">${esc(t('admin.appApprove'))}</button>
+                              <button type="button" class="btn btn-danger btn-sm" data-app-reject="${ap.id}">${esc(t('admin.appReject'))}</button>
+                            </div>
+                          </div>
+                        </div>
+                      ` : `
+                        <div class="row-between">
+                          <span class="field-hint">${esc(ap.review_note || '')}</span>
+                          <button type="button" class="btn btn-danger btn-sm" data-app-del="${ap.id}">${esc(t('common.delete'))}</button>
+                        </div>
+                      `}
+                    </form>
+                  `;
+                }).join('') || `<p class="muted">${esc(t('admin.appEmpty'))}</p>`}
+              </div>
+            `}
           </div>
         `;
+
+        $('#keys-sub-seg')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-ksub]');
+          if (!btn) return;
+          store.admin.keysSubTab = btn.dataset.ksub;
+          loadAdminTab('keys');
+        });
         $('#copy-new-key')?.addEventListener('click', () => copyText(store.admin.createdKey));
+        $('#copy-new-key-curl')?.addEventListener('click', () => copyText(`curl -H "X-API-Key: ${store.admin.createdKey}" "${location.origin}/api/random?info=true"`));
+
         $('#ad-key-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           try {
             const f = new FormData(e.target);
             const rl = String(f.get('rateLimit') || '').trim();
+            const dl = String(f.get('dailyLimit') || '').trim();
+            const expCustom = String(f.get('expiresAt') || '').trim();
+            const expDays = Number(f.get('expiresInDays') || 0);
             const res = await adminApi('/api/admin/api-keys', {
               method: 'POST',
-              body: JSON.stringify({ name: String(f.get('name')).trim(), unlimited: Boolean(f.get('unlimited')), rateLimit: rl ? Number(rl) : null }),
+              body: JSON.stringify({
+                name: String(f.get('name')).trim(),
+                description: String(f.get('description') || '').trim(),
+                unlimited: Boolean(f.get('unlimited')),
+                rateLimit: rl ? Number(rl) : null,
+                dailyLimit: dl ? Number(dl) : null,
+                ...(expCustom ? { expiresAt: new Date(expCustom).toISOString() } : { expiresInDays: expDays }),
+                allowedSources: f.getAll('allowedSources'),
+                allowedOrigins: String(f.get('allowedOrigins') || '').trim()
+              }),
               requireCaptcha: true
             });
             store.admin.createdKey = res.key || '';
@@ -2045,16 +2664,108 @@ Retry-After: 42
             loadAdminTab('keys');
           } catch (err) { toast(err.message, 'err'); }
         });
+
+        $$('[data-key-edit-form]', body).forEach((form) => {
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const id = form.dataset.keyEditForm;
+              const f = new FormData(form);
+              const rl = String(f.get('rateLimit') || '').trim();
+              const dl = String(f.get('dailyLimit') || '').trim();
+              const expDays = String(f.get('expiresInDays') || '').trim();
+              const payload = {
+                name: String(f.get('name') || '').trim(),
+                description: String(f.get('description') || '').trim(),
+                unlimited: Boolean(f.get('unlimited')),
+                rateLimit: rl ? Number(rl) : null,
+                dailyLimit: dl ? Number(dl) : null,
+                allowedSources: f.getAll('allowedSources'),
+                allowedOrigins: String(f.get('allowedOrigins') || '').trim()
+              };
+              if (expDays !== '') payload.expiresInDays = Number(expDays);
+              await adminApi(`/api/admin/api-keys/${id}`, { method: 'PATCH', body: JSON.stringify(payload), requireCaptcha: true });
+              store.admin.editingKeyId = null;
+              toast(t('admin.saved'), 'ok');
+              loadAdminTab('keys');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        });
+
+        $$('[data-app-review]', body).forEach((form) => {
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              const id = form.dataset.appReview;
+              const f = new FormData(form);
+              const res = await adminApi(`/api/admin/api-key-requests/${id}/approve`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  unlimited: Boolean(f.get('unlimited')),
+                  expiresInDays: Number(f.get('expiresInDays') || 0),
+                  allowedOrigins: String(f.get('allowedOrigins') || '').trim(),
+                  reviewNote: String(f.get('reviewNote') || '').trim()
+                }),
+                requireCaptcha: true
+              });
+              store.admin.createdKey = res.key || '';
+              toast(t('admin.appApprovedMsg'), 'ok');
+              loadAdminTab('keys');
+            } catch (err) { toast(err.message, 'err'); }
+          });
+        });
+
         body.onclick = async (e) => {
           try {
+            const tile = e.target.closest('[data-ksub-tile]');
+            if (tile) {
+              store.admin.keysSubTab = tile.dataset.ksubTile;
+              loadAdminTab('keys');
+              return;
+            }
+            const ed = e.target.closest('[data-edit-key]');
+            if (ed) {
+              const id = Number(ed.dataset.editKey);
+              store.admin.editingKeyId = store.admin.editingKeyId === id ? null : id;
+              loadAdminTab('keys');
+              return;
+            }
+            const rot = e.target.closest('[data-rotate-key]');
+            if (rot) {
+              if (!window.confirm(t('admin.keyRotateConfirm'))) return;
+              const res = await adminApi(`/api/admin/api-keys/${rot.dataset.rotateKey}/rotate`, { method: 'POST', requireCaptcha: true });
+              store.admin.createdKey = res.key || '';
+              toast(t('admin.keyRotated'), 'ok');
+              loadAdminTab('keys');
+              return;
+            }
             const tog = e.target.closest('[data-toggle-key]');
             if (tog) {
               await adminApi(`/api/admin/api-keys/${tog.dataset.toggleKey}`, { method: 'PATCH', body: JSON.stringify({ enabled: tog.dataset.next === '1' }), requireCaptcha: true });
               loadAdminTab('keys');
+              return;
             }
             const del = e.target.closest('[data-del-key]');
             if (del) {
               await adminApi(`/api/admin/api-keys/${del.dataset.delKey}`, { method: 'DELETE', requireCaptcha: true });
+              loadAdminTab('keys');
+              return;
+            }
+            const rej = e.target.closest('[data-app-reject]');
+            if (rej) {
+              const form = rej.closest('[data-app-review]');
+              const note = String(form?.querySelector('input[name="reviewNote"]')?.value || '').trim();
+              await adminApi(`/api/admin/api-key-requests/${rej.dataset.appReject}/reject`, {
+                method: 'POST',
+                body: JSON.stringify({ reviewNote: note })
+              });
+              toast(t('admin.appRejectedMsg'), 'ok');
+              loadAdminTab('keys');
+              return;
+            }
+            const delApp = e.target.closest('[data-app-del]');
+            if (delApp) {
+              await adminApi(`/api/admin/api-key-requests/${delApp.dataset.appDel}`, { method: 'DELETE' });
               loadAdminTab('keys');
             }
           } catch (err) { toast(err.message, 'err'); }
@@ -2600,6 +3311,18 @@ Retry-After: 42
               </div>
             </div>
             <div class="field">
+              <label>${esc(t('admin.monitorIntervalLabel'))}</label>
+              <div class="row">
+                <input class="input w-short" id="mon-int-input" name="sourceMonitorIntervalSeconds" type="number" min="60" max="86400" value="${esc(s.sourceMonitorIntervalSeconds ?? store.pub.sourceMonitorIntervalSeconds ?? 600)}" required>
+                <div class="segmented" id="mon-int-presets">
+                  <button type="button" class="seg-btn" data-mint="300">5m</button>
+                  <button type="button" class="seg-btn" data-mint="600">10m</button>
+                  <button type="button" class="seg-btn" data-mint="1800">30m</button>
+                  <button type="button" class="seg-btn" data-mint="3600">1h</button>
+                </div>
+              </div>
+            </div>
+            <div class="field">
               <label>${esc(t('admin.durationLabel'))}</label>
               <div class="row">
                 <input class="input w-short" id="dur-input" name="adminPathDurationSeconds" type="number" min="300" max="31536000" value="${esc(dur)}" required>
@@ -2689,6 +3412,13 @@ Retry-After: 42
           if (d2) d2.value = '1500';
         });
 
+        $('#mon-int-presets')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-mint]');
+          if (!btn) return;
+          const inp = $('#mon-int-input');
+          if (inp) inp.value = btn.dataset.mint;
+        });
+
         $('#dur-presets')?.addEventListener('click', (e) => {
           const btn = e.target.closest('[data-dur]');
           if (!btn) return;
@@ -2711,6 +3441,7 @@ Retry-After: 42
               apiRatePerDay: Number(f.get('apiRatePerDay') || 1500),
               imageCacheTtlSeconds: Number(f.get('imageCacheTtlSeconds') || 900),
               imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300),
+              sourceMonitorIntervalSeconds: Number(f.get('sourceMonitorIntervalSeconds') || 600),
               adminPathDurationSeconds: Number(f.get('adminPathDurationSeconds') || 86400)
             };
             await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }), requireCaptcha: true });

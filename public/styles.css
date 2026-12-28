@@ -620,9 +620,122 @@ html[data-theme="dark"] .ambient-wall.loaded { opacity: 0.42; }
   background: var(--glass-well);
   border: 1px solid var(--hairline);
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.monitor-card-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.monitor-stats-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.uptime-strip {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  width: 100%;
+}
+.uptime-tick {
+  flex: 1;
+  min-width: 4px;
+  max-width: 12px;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--hairline-strong);
+  transition: transform 0.15s;
+}
+.uptime-tick:hover { transform: scaleY(1.12); }
+.uptime-tick.ok { background: var(--ok); }
+.uptime-tick.err { background: var(--danger); }
+.uptime-tick.empty { background: var(--hairline); opacity: 0.6; }
+
+/* Live IP Quota Progress Meters */
+.quota-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.quota-card {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--glass-well);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quota-meter {
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--hairline);
+}
+.quota-meter::-webkit-progress-bar {
+  background: var(--hairline);
+  border-radius: var(--r-pill);
+}
+.quota-meter::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--r-pill);
+  transition: width 0.3s var(--spring);
+}
+.quota-meter.warn::-webkit-progress-value { background: var(--warn); }
+.quota-meter.danger::-webkit-progress-value { background: var(--danger); }
+.quota-meter::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--r-pill);
+}
+.quota-meter.warn::-moz-progress-bar { background: var(--warn); }
+.quota-meter.danger::-moz-progress-bar { background: var(--danger); }
+
+/* Pro API Key Checkboxes & Edit Drawer */
+.chip-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chip-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--hairline-strong);
+  background: var(--glass-well);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  user-select: none;
+}
+.chip-check input { margin: 0; accent-color: var(--accent); }
+.key-edit-panel {
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.key-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12.5px;
+  color: var(--ink-2);
 }
 .badge-err { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .captcha-host { min-height: 54px; display: flex; align-items: center; }
@@ -745,7 +858,7 @@ html[data-theme="dark"] .ambient-wall.loaded { opacity: 0.42; }
   .fb-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
-  .grid-3, .monitor-grid, .fb-type-grid { grid-template-columns: 1fr; }
+  .grid-3, .monitor-grid, .fb-type-grid, .quota-grid { grid-template-columns: 1fr; }
 }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .stack-lg { display: flex; flex-direction: column; gap: 20px; }
