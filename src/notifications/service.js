@@ -67,16 +67,31 @@ export function createTelegram(config) {
     },
     async send(message) {
       this.validateConfig();
-      const payload = {
+      const basePayload = {
         chat_id: config.chatId,
-        text: message.text ?? String(message),
-        ...(config.parseMode ? { parse_mode: config.parseMode } : {})
+        text: message.text ?? String(message)
       };
-      const result = await request(
-        `https://api.telegram.org/bot${encodeURIComponent(config.token)}/sendMessage`,
-        { method: 'POST', headers: jsonHeaders(config), body: JSON.stringify(payload) },
-        { ...config, provider: 'telegram' }
-      );
+      const payload = config.parseMode ? { ...basePayload, parse_mode: config.parseMode } : basePayload;
+      const url = `https://api.telegram.org/bot${encodeURIComponent(config.token)}/sendMessage`;
+      let result;
+      try {
+        result = await request(
+          url,
+          { method: 'POST', headers: jsonHeaders(config), body: JSON.stringify(payload) },
+          { ...config, provider: 'telegram' }
+        );
+      } catch (err) {
+        // Fallback to plain text if MarkdownV2 / HTML entity escaping caused a 400 error
+        if (config.parseMode && err?.status === 400) {
+          result = await request(
+            url,
+            { method: 'POST', headers: jsonHeaders(config), body: JSON.stringify(basePayload) },
+            { ...config, provider: 'telegram' }
+          );
+        } else {
+          throw err;
+        }
+      }
       if (result?.ok === false) {
         throw new NotificationError(result.description || 'Telegram API error', { code: 'PROVIDER', retryable: false, provider: 'telegram' });
       }

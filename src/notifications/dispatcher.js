@@ -34,12 +34,16 @@ export function resolveSiteBaseUrl(config, request) {
   const configured = String(config.publicBaseUrl || '').trim().replace(/\/$/, '');
   if (configured) return configured;
   if (request) {
-    const host = request.headers?.host;
+    const fwdHost = String(request.headers?.['x-forwarded-host'] || '').split(',')[0].trim();
+    const host = fwdHost || String(request.headers?.host || '').trim();
     if (host) {
-      const proto = request.protocol || (config.https ? 'https' : 'http');
+      const fwdProto = String(request.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const proto = (fwdProto === 'https' || fwdProto === 'http') ? fwdProto : (request.protocol || (config.https ? 'https' : 'http'));
       return `${proto}://${host}`;
     }
   }
+  const observed = String(config.lastObservedOrigin || '').trim().replace(/\/$/, '');
+  if (observed) return observed;
   const scheme = config.https ? 'https' : 'http';
   const host = config.host && config.host !== '0.0.0.0' ? config.host : '127.0.0.1';
   return `${scheme}://${host}:${config.port || 18080}`;
@@ -100,8 +104,23 @@ export function createEventNotifier({ app, db, config }) {
     const results = await Promise.allSettled(
       providers.map((provider) => app.notificationService.send(provider, { subject: fullSubject, text }))
     );
-    const sent = results.filter((r) => r.status === 'fulfilled').length;
-    return { sent, providers };
+    const details = results.map((r, i) => ({
+      provider: providers[i],
+      ok: r.status === 'fulfilled',
+      error: r.status === 'rejected' ? String(r.reason?.message || 'send_failed').slice(0, 200) : ''
+    }));
+    const sent = details.filter((d) => d.ok).length;
+    const failed = details.filter((d) => !d.ok);
+    if (failed.length) {
+      app.log?.warn?.({ eventType, failed }, 'notification delivery failed for one or more providers');
+    }
+    if (db) {
+      try {
+        db.prepare('INSERT INTO security_audit (event, ip_hash, username, metadata) VALUES (?, ?, ?, ?)')
+          .run('notification_delivery', '', eventType, JSON.stringify({ eventType, sent, total: providers.length, details }));
+      } catch {}
+    }
+    return { sent, providers, details };
   }
 
   return { emit, listActiveProviders, isEventEnabled, getEvents: () => getNotificationEvents(db) };

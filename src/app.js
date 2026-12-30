@@ -9,7 +9,7 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerRandomRoutes } from './routes/random.js';
 import { registerNotificationRoutes } from './routes/notifications.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
-import { createAdminConfigRepository, decryptConfig } from './db/repositories/admin-config.js';
+import { createAdminConfigRepository, encryptConfig, decryptConfig } from './db/repositories/admin-config.js';
 import { registerSecurity } from './security.js';
 import { hashIp } from './db/repositories/security.js';
 import { createEventNotifier, resolveSiteBaseUrl } from './notifications/dispatcher.js';
@@ -66,10 +66,16 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       }
     }
     try {
-      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay','sourceMonitorIntervalSeconds')").all() || [];
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','admin.lastObservedOrigin','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay','sourceMonitorIntervalSeconds')").all() || [];
       const rowMap = new Map(rows.map((r) => [r.key, r.value]));
       if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
       if (!rowMap.has('publicBaseUrl')) runtimeConfig.publicBaseUrl = config.publicBaseUrl || '';
+      if (rowMap.has('admin.lastObservedOrigin')) {
+        try {
+          const obs = JSON.parse(rowMap.get('admin.lastObservedOrigin'));
+          if (typeof obs === 'string' && /^https?:\/\/[^/\s]+$/i.test(obs)) runtimeConfig.lastObservedOrigin = obs;
+        } catch {}
+      }
       for (const [k, rawVal] of rowMap.entries()) {
         const val = JSON.parse(rawVal);
         if (k === 'adminPathDurationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 300 && Number(val) <= 31536000) runtimeConfig.adminPathDurationSeconds = Number(val);
@@ -153,69 +159,143 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     }
   };
 
+  let rescheduleEntrypointWatchdog = () => {};
   app.decorate('isCaptchaInteractiveReady', isCaptchaInteractiveReady);
   app.decorate('verifyCaptchaIfEnabled', verifyCaptchaIfEnabled);
   app.decorate('reloadRuntimeConfig', () => {
     syncAdminConfig();
     activeVerifier = buildVerifier();
+    rescheduleEntrypointWatchdog();
   });
 
-  // 2. Rotating admin entrypoint (never store plaintext token in DB; never leak /admin/null).
+  // 2. Rotating admin entrypoint (encrypted at rest via AES-256-GCM; proactive background auto-rotation + guaranteed notification).
+  const keyCryptoRoot = () => runtimeConfig.adminPassword || runtimeConfig.ipHashSalt || 'omniwall';
   const entrypointDuration = () => Number(runtimeConfig.adminPathDurationSeconds || 86400);
-  const notifyEntrypoint = (token, expiresAt, reason = 'rotated', request = null) => {
-    if (!token || !app.eventNotifier) return;
+  const encryptEntryToken = (token) => encryptConfig(token, keyCryptoRoot());
+  const decryptEntryToken = (stored) => {
+    if (!stored || !String(stored).startsWith('enc:v1:')) return null;
+    const dec = decryptConfig(stored, keyCryptoRoot());
+    return dec || null;
+  };
+
+  const notifyEntrypoint = async (token, expiresAt, reason = 'rotated', request = null) => {
+    if (!token || !app.eventNotifier) return { sent: 0, skipped: 'unavailable' };
     const base = resolveSiteBaseUrl(runtimeConfig, request);
     const adminUrl = `${base}/admin/${token}`;
     const expStr = new Date(expiresAt * 1000).toISOString();
     const site = runtimeConfig.siteName || 'OmniWall';
-    app.eventNotifier.emit('admin_entrypoint', {
-      subject: `[${site}] 管理员后台入口已更新`,
-      text: `[${site}] 管理员后台入口已${reason === 'startup' ? '生成' : '轮换'}\n站点网址: ${base}/\n最新后台入口: ${adminUrl}\n有效期至: ${expStr}\n（旧入口已立即失效，请妥善保管）`
-    }).catch(() => {});
+    const reasonText = reason === 'startup' ? '首次生成' : (reason === 'auto_rotated' ? '到期自动轮换' : '手动轮换');
+    try {
+      const res = await app.eventNotifier.emit('admin_entrypoint', {
+        subject: `[${site}] 管理员后台入口已${reasonText}`,
+        text: `[${site}] 管理员后台入口已${reasonText}\n站点网址: ${base}/\n最新后台入口: ${adminUrl}\n有效期至: ${expStr}\n（旧入口已立即失效，请妥善保管）`
+      });
+      app.log?.info?.({ reason, sent: res?.sent || 0, skipped: res?.skipped || '', expiresAt: expStr }, 'admin entrypoint notification processed');
+      return res;
+    } catch (err) {
+      app.log?.error?.({ err, reason }, 'admin entrypoint notification threw unexpected error');
+      return { sent: 0, error: err?.message || 'notify_error' };
+    }
   };
 
   let createdFreshEntrypointAtBoot = false;
-  const ensureEntrypoint = (notifyOnNew = true) => {
+  const persistEntrypoint = (token, createdAt, expiresAt) => {
+    const hashHex = sha256(token);
+    const encrypted = encryptEntryToken(token);
+    db.prepare(
+      'INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at'
+    ).run(hashHex, createdAt, expiresAt);
+    db.prepare(
+      "INSERT INTO settings(key,value,updated_at) VALUES('admin.entrypointCiphertext',?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP"
+    ).run(encrypted);
+    return { path_token: token, path_token_hash: hashHex, created_at: createdAt, expires_at: expiresAt };
+  };
+
+  const readEncryptedEntryToken = (expectedHash) => {
+    try {
+      const cRow = db.prepare("SELECT value FROM settings WHERE key = 'admin.entrypointCiphertext'").get();
+      if (!cRow?.value) return null;
+      const dec = decryptEntryToken(cRow.value);
+      return dec && sha256(dec) === expectedHash ? dec : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const ensureEntrypoint = (notifyOnNew = true, reason = 'auto_rotated') => {
     const now = Math.floor(Date.now() / 1000);
-    let row = db.prepare('SELECT * FROM admin_entrypoints WHERE id = 1').get();
+    const row = db.prepare('SELECT * FROM admin_entrypoints WHERE id = 1').get();
     if (!row || row.expires_at <= now) {
       const token = !row && runtimeConfig.adminPathToken ? runtimeConfig.adminPathToken : randomBytes(48).toString('base64url');
       const expiresAt = now + entrypointDuration();
-      db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(sha256(token), now, expiresAt);
-      if (notifyOnNew) notifyEntrypoint(token, expiresAt, 'auto_rotated');
+      const next = persistEntrypoint(token, now, expiresAt);
+      if (notifyOnNew) notifyEntrypoint(token, expiresAt, reason);
       else createdFreshEntrypointAtBoot = true;
-      return { path_token: token, path_token_hash: sha256(token), created_at: now, expires_at: expiresAt };
+      return next;
     }
-    let inMemoryToken = null;
-    if (runtimeConfig.adminPathToken && sha256(runtimeConfig.adminPathToken) === row.path_token_hash) {
+    let inMemoryToken = readEncryptedEntryToken(row.path_token_hash);
+    if (!inMemoryToken && runtimeConfig.adminPathToken && sha256(runtimeConfig.adminPathToken) === row.path_token_hash) {
       inMemoryToken = runtimeConfig.adminPathToken;
     }
     return { ...row, path_token: inMemoryToken };
   };
 
-  let entry = ensureEntrypoint(false);
+  let entry = ensureEntrypoint(false, 'startup');
+
+  const checkAndRotateEntrypoint = (reason = 'auto_rotated') => {
+    const now = Math.floor(Date.now() / 1000);
+    const row = db.prepare('SELECT path_token_hash, expires_at FROM admin_entrypoints WHERE id = 1').get();
+    const expired = !row || row.expires_at <= now || entry.expires_at <= now;
+    if (!expired) {
+      if (row.path_token_hash !== entry.path_token_hash) {
+        entry = ensureEntrypoint(false, reason);
+      }
+      return { rotated: false, entry };
+    }
+    entry = ensureEntrypoint(true, reason);
+    rescheduleEntrypointWatchdog();
+    return { rotated: true, entry };
+  };
+
   app.decorate('adminEntrypoint', {
     get token() {
-      if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
-        entry = ensureEntrypoint(true);
-      }
+      checkAndRotateEntrypoint('auto_rotated');
       return entry.path_token;
     },
     get expiresAt() {
-      if (entry.expires_at <= Math.floor(Date.now() / 1000)) {
-        entry = ensureEntrypoint(true);
-      }
+      checkAndRotateEntrypoint('auto_rotated');
       return entry.expires_at;
+    },
+    checkAndRotate(reason = 'auto_rotated') {
+      return checkAndRotateEntrypoint(reason);
     },
     rotate(request = null) {
       const token = randomBytes(48).toString('base64url');
       const createdAt = Math.floor(Date.now() / 1000);
       const expiresAt = createdAt + entrypointDuration();
-      const hashHex = sha256(token);
-      db.prepare('INSERT INTO admin_entrypoints(id,path_token_hash,path_token,created_at,expires_at) VALUES(1,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET path_token_hash=excluded.path_token_hash,path_token=NULL,created_at=excluded.created_at,expires_at=excluded.expires_at').run(hashHex, createdAt, expiresAt);
-      entry = { path_token: token, path_token_hash: hashHex, created_at: createdAt, expires_at: expiresAt };
+      entry = persistEntrypoint(token, createdAt, expiresAt);
+      rescheduleEntrypointWatchdog();
       notifyEntrypoint(token, expiresAt, 'rotated', request);
       return entry;
+    }
+  });
+
+  // Learn real public origin from external HTTP traffic so background auto-rotation sends clickable URLs even if PUBLIC_BASE_URL is unset
+  app.addHook('onRequest', async (request) => {
+    if (runtimeConfig.publicBaseUrl) return;
+    const fwdHost = String(request.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const host = fwdHost || String(request.headers.host || '').trim();
+    if (!host || /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return;
+    if (!/^[a-z0-9.-]+(?::\d+)?$/i.test(host)) return;
+    const fwdProto = String(request.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const proto = (fwdProto === 'https' || fwdProto === 'http') ? fwdProto : (request.protocol || (runtimeConfig.https ? 'https' : 'http'));
+    const origin = `${proto}://${host}`;
+    if (origin !== runtimeConfig.lastObservedOrigin) {
+      runtimeConfig.lastObservedOrigin = origin;
+      try {
+        db?.prepare("INSERT INTO settings (key,value,updated_at) VALUES ('admin.lastObservedOrigin', ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP")
+          .run(JSON.stringify(origin));
+      } catch {}
     }
   });
 
@@ -295,8 +375,14 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     return reply.code(404).send({ error: 'not_found' });
   });
   app.get('/admin/:token', async (request, reply) => {
-    const row = db.prepare('SELECT path_token_hash,expires_at FROM admin_entrypoints WHERE id = 1').get();
-    if (!row || row.expires_at <= Math.floor(Date.now() / 1000) || sha256(String(request.params.token)) !== row.path_token_hash) {
+    const now = Math.floor(Date.now() / 1000);
+    let row = db.prepare('SELECT path_token_hash,expires_at FROM admin_entrypoints WHERE id = 1').get();
+    if (!row || row.expires_at <= now) {
+      // Proactively rotate & notify if an expired URL is visited before the next watchdog tick
+      checkAndRotateEntrypoint('auto_rotated');
+      row = db.prepare('SELECT path_token_hash,expires_at FROM admin_entrypoints WHERE id = 1').get();
+    }
+    if (!row || row.expires_at <= now || sha256(String(request.params.token)) !== row.path_token_hash) {
       return reply.code(404).send({ error: 'not_found' });
     }
     return page(request, reply);
@@ -365,7 +451,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     };
   });
 
-  const keyCryptoRoot = () => runtimeConfig.adminPassword || runtimeConfig.ipHashSalt || 'omniwall';
+  // Note: keyCryptoRoot defined above for entrypoint & API-key-application encryption
 
   app.post('/api/public/api-key-requests', async (request, reply) => {
     const ip = request.ip || 'unknown';
@@ -486,13 +572,44 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   }
 
   const intervalMs = Math.max(30, Number(runtimeConfig.scheduleIntervalSeconds || 900)) * 1000;
-  const maintenanceTimer = setInterval(() => runMaintenance(db, app.log), intervalMs);
+  const maintenanceTimer = setInterval(() => {
+    runMaintenance(db, app.log);
+    checkAndRotateEntrypoint('auto_rotated');
+  }, intervalMs);
   maintenanceTimer.unref?.();
+
+  // Dedicated entrypoint auto-rotation watchdog (chunked <= 1h to avoid Node's 32-bit setTimeout overflow on 30d durations)
+  let entrypointWatchdogTimer = null;
+  let appClosed = false;
+  rescheduleEntrypointWatchdog = () => {
+    if (entrypointWatchdogTimer) {
+      clearTimeout(entrypointWatchdogTimer);
+      entrypointWatchdogTimer = null;
+    }
+    if (appClosed || !db) return;
+    const nowMs = Date.now();
+    const targetMs = Number(entry.expires_at || 0) * 1000;
+    const remainingMs = Math.max(1000, targetMs - nowMs + 500);
+    const delayMs = Math.min(remainingMs, 3600 * 1000);
+    entrypointWatchdogTimer = setTimeout(() => {
+      if (appClosed) return;
+      try {
+        checkAndRotateEntrypoint('auto_rotated');
+      } catch (err) {
+        app.log?.warn?.({ err }, 'entrypoint watchdog rotation check failed');
+      } finally {
+        rescheduleEntrypointWatchdog();
+      }
+    }, delayMs);
+    entrypointWatchdogTimer.unref?.();
+  };
+  rescheduleEntrypointWatchdog();
 
   let monitorTimer = null;
   let monitorBootTimer = null;
   const isTestEnv = Boolean(process.env.VITEST) || runtimeConfig.nodeEnv === 'test';
   const scheduleNextMonitor = () => {
+    if (appClosed) return;
     const ms = Math.max(60, Number(runtimeConfig.sourceMonitorIntervalSeconds || 600)) * 1000;
     monitorTimer = setTimeout(async () => {
       try {
@@ -519,7 +636,9 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   }
 
   app.addHook('onClose', async () => {
+    appClosed = true;
     clearInterval(maintenanceTimer);
+    if (entrypointWatchdogTimer) clearTimeout(entrypointWatchdogTimer);
     if (monitorBootTimer) clearTimeout(monitorBootTimer);
     if (monitorTimer) clearTimeout(monitorTimer);
     db?.close();

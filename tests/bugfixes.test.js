@@ -912,4 +912,85 @@ describe('comprehensive bugfix regressions', () => {
     fetchMock.mockRestore();
     await app.close();
   });
+
+  it('proactively auto-rotates expired admin entrypoint with real observed origin, persists encrypted token across restarts, and falls back Telegram MarkdownV2 400 to plain text', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({ config: { ...baseConfig, publicBaseUrl: '' }, db, logger: false });
+
+    // 1. Learn real external origin from incoming traffic (even when PUBLIC_BASE_URL is empty)
+    await app.inject({
+      method: 'GET',
+      url: '/healthz',
+      headers: { host: 'wall.doge99.me', 'x-forwarded-proto': 'https' }
+    });
+
+    // 2. Configure Telegram with MarkdownV2 and mock HTTP 400 entity error -> auto plain-text retry succeeds!
+    const tgCalls = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      tgCalls.push({ url: String(url), payload: parsed });
+      if (parsed.parse_mode === 'MarkdownV2') {
+        return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const { cookie, csrf } = await loginAdmin(app);
+    const putTg = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/notifications/telegram',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { enabled: true, config: { token: '123:ABC', chatId: '-10099', parseMode: 'MarkdownV2' } }
+    });
+    expect(putTg.statusCode).toBe(200);
+
+    // 3. Expire the entrypoint in DB and trigger background auto-rotation (no HTTP request!)
+    const oldToken = app.adminEntrypoint.token;
+    db.prepare('UPDATE admin_entrypoints SET expires_at = ? WHERE id = 1').run(Math.floor(Date.now() / 1000) - 5);
+    const rotResult = app.adminEntrypoint.checkAndRotate('auto_rotated');
+    expect(rotResult.rotated).toBe(true);
+    expect(rotResult.entry.path_token).toBeTruthy();
+    expect(rotResult.entry.path_token).not.toBe(oldToken);
+
+    // Wait for async notification + fallback retry
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Telegram received MarkdownV2 (400) followed by automatic plain-text fallback (200) containing real domain + new token!
+    expect(tgCalls.length).toBeGreaterThanOrEqual(2);
+    const plainCall = tgCalls.find((c) => !c.payload.parse_mode && c.payload.text?.includes(rotResult.entry.path_token));
+    expect(plainCall).toBeTruthy();
+    expect(plainCall.payload.text).toContain('https://wall.doge99.me/admin/');
+
+    // DB keeps path_token NULL and stores AES-256-GCM encrypted copy in settings['admin.entrypointCiphertext'], never plaintext!
+    const storedRow = db.prepare('SELECT path_token FROM admin_entrypoints WHERE id = 1').get();
+    expect(storedRow.path_token).toBeNull();
+    const cipherRow = db.prepare("SELECT value FROM settings WHERE key = 'admin.entrypointCiphertext'").get();
+    expect(cipherRow.value).toMatch(/^enc:v1:/);
+    expect(cipherRow.value).not.toContain(rotResult.entry.path_token);
+
+    // Delivery audit record persisted
+    const deliveryAudit = db.prepare("SELECT * FROM security_audit WHERE event = 'notification_delivery' ORDER BY id DESC LIMIT 1").get();
+    expect(deliveryAudit).toBeTruthy();
+    expect(JSON.parse(deliveryAudit.metadata).sent).toBe(1);
+
+    // Old URL returns 404, new URL returns 200
+    const oldVisit = await app.inject({ method: 'GET', url: `/admin/${oldToken}` });
+    expect(oldVisit.statusCode).toBe(404);
+    const newVisit = await app.inject({ method: 'GET', url: `/admin/${rotResult.entry.path_token}` });
+    expect(newVisit.statusCode).toBe(200);
+
+    // Simulate restart on the same DB: encrypted token decrypts cleanly without losing path!
+    const app2 = buildApp({ config: { ...baseConfig, publicBaseUrl: '' }, db, logger: false });
+    expect(app2.adminEntrypoint.token).toBe(rotResult.entry.path_token);
+
+    fetchMock.mockRestore();
+    await app2.close();
+  });
 });
