@@ -498,7 +498,7 @@ do_update() {
 
           # Reset pure filemode-only noise (e.g. manual chmod +x) so git pull --ff-only always succeeds
           if git -C "$SCRIPT_DIR" -c core.filemode=false merge --ff-only "origin/${branch}"; then
-            chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
+            chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/status.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" "$SCRIPT_DIR/scripts/ops-helper.mjs" 2>/dev/null || true
             ok "代码已更新：${before_rev:0:7} -> ${remote_rev:0:7}"
             say "使用新版脚本继续构建与重启..."
             exec "$SCRIPT_DIR/install.sh" --update-after-pull
@@ -506,7 +506,7 @@ do_update() {
             warn "快进合并失败（可能存在分叉提交）。"
             if [[ "$force_pull" == "1" ]] || { [[ -t 0 ]] && prompt_yn "是否强制同步到 origin/${branch}（保留 .env 和 data/）？" "y"; }; then
               git -C "$SCRIPT_DIR" reset --hard "origin/${branch}"
-              chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" 2>/dev/null || true
+              chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/status.sh" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/docker-entrypoint.sh" "$SCRIPT_DIR/scripts/ops-helper.mjs" 2>/dev/null || true
               ok "已强制同步到最新提交：${remote_rev:0:7}"
               exec "$SCRIPT_DIR/install.sh" --update-after-pull
             else
