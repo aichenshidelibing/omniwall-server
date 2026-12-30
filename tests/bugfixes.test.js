@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { encryptUiPayloadAesGcm, encryptUiPayloadS20 } from '../src/services/ui-session.js';
 import { createDatabase } from '../src/db/database.js';
 import { migrate } from '../src/db/migrate.js';
 import { assertRequiredConfig, loadConfig } from '../src/config/env.js';
@@ -992,5 +993,168 @@ describe('comprehensive bugfix regressions', () => {
 
     fetchMock.mockRestore();
     await app2.close();
+  });
+
+  it('protects unified /api/ui/wallpaper with rotating paired encryption (AES-GCM & S20-HMAC), grace overlap, anti-replay, same-origin checks, and zero public API quota consumption', async () => {
+    const db = createDatabase(':memory:');
+    migrate(db);
+    const app = buildApp({
+      config: { ...baseConfig, pixabayApiKey: 'test-key', apiRatePerMinute: 2, uiKeyRotationSeconds: 120 },
+      db,
+      logger: false
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      hits: [
+        { largeImageURL: 'https://cdn.example.test/ui1.jpg', tags: 'sky', user: 'u1', user_id: 1, pageURL: 'https://pixabay.com/u1' },
+        { largeImageURL: 'https://cdn.example.test/ui2.jpg', tags: 'cloud', user: 'u2', user_id: 2, pageURL: 'https://pixabay.com/u2' }
+      ]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    const uiIp = '198.51.100.201';
+    const uiHeaders = { 'x-requested-with': 'OmniWall-UI', host: 'wall.example.test', origin: 'https://wall.example.test' };
+
+    // 1. Rejects missing header, cross-site request, and missing bind cookie
+    const noHdr = await app.inject({ method: 'POST', url: '/api/ui/handshake', remoteAddress: uiIp, payload: {} });
+    expect(noHdr.statusCode).toBe(403);
+    const crossSite = await app.inject({
+      method: 'POST',
+      url: '/api/ui/handshake',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, 'sec-fetch-site': 'cross-site' },
+      payload: {}
+    });
+    expect(crossSite.statusCode).toBe(403);
+    const noCookie = await app.inject({ method: 'POST', url: '/api/ui/handshake', remoteAddress: uiIp, headers: uiHeaders, payload: {} });
+    expect(noCookie.statusCode).toBe(403);
+
+    // 2. Page load issues HttpOnly SameSite=Strict bind cookie -> handshake succeeds
+    const pageRes = await app.inject({ method: 'GET', url: '/', remoteAddress: uiIp, headers: { host: 'wall.example.test' } });
+    expect(pageRes.statusCode).toBe(200);
+    const setCookies = Array.isArray(pageRes.headers['set-cookie']) ? pageRes.headers['set-cookie'] : [pageRes.headers['set-cookie']];
+    const bindRaw = setCookies.find((c) => String(c).startsWith('omniwall_ui_bind='));
+    expect(bindRaw).toContain('HttpOnly');
+    expect(bindRaw).toContain('SameSite=Strict');
+    const bindCookie = bindRaw.split(';')[0];
+
+    const hs1 = await app.inject({
+      method: 'POST',
+      url: '/api/ui/handshake',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: {}
+    });
+    expect(hs1.statusCode).toBe(200);
+    const k1 = JSON.parse(hs1.body);
+    expect(k1.keyId).toMatch(/^uik_/);
+    const keyBuf1 = Buffer.from(k1.key, 'base64');
+
+    // 3. AES-256-GCM encrypted request succeeds
+    const envAes = encryptUiPayloadAesGcm(keyBuf1, k1.keyId, { mode: 'random', query: 'sky', source: 'pixabay', ts: Date.now(), nonce: 'nonce_aes_0001' });
+    const w1 = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envAes
+    });
+    expect(w1.statusCode).toBe(200);
+    expect(JSON.parse(w1.body)).toMatchObject({ ok: true, source: 'pixabay' });
+
+    // 4. Replay of identical encrypted envelope is rejected (403)
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envAes
+    });
+    expect(replay.statusCode).toBe(403);
+    expect(JSON.parse(replay.body).error).toBe('ui_replay_detected');
+
+    // 5. Pure-JS S20-HMAC fallback (plain HTTP mode) also succeeds
+    const envS20 = encryptUiPayloadS20(keyBuf1, k1.keyId, { mode: 'daily', orientation: 'landscape', ts: Date.now(), nonce: 'nonce_s20_0002' });
+    const w2 = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envS20
+    });
+    expect(w2.statusCode).toBe(200);
+    expect(JSON.parse(w2.body).ok).toBe(true);
+
+    // 6. Active user during key rotation: first rotation enters 90s grace window -> STILL 200 OK with X-UI-Key-Refresh: 1!
+    app.uiKeyService.rotateNow();
+    const envGrace = encryptUiPayloadAesGcm(keyBuf1, k1.keyId, { mode: 'random', query: 'sky', source: 'pixabay', ts: Date.now(), nonce: 'nonce_grace_0003' });
+    const wGrace = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envGrace
+    });
+    expect(wGrace.statusCode).toBe(200);
+    expect(wGrace.headers['x-ui-key-refresh']).toBe('1');
+    expect(JSON.parse(wGrace.body).keyRefreshRequired).toBe(true);
+
+    // 7. After second rotation (old key evicted past grace), returns 401 retryWithHandshake -> fresh handshake works!
+    app.uiKeyService.rotateNow();
+    const envStale = encryptUiPayloadAesGcm(keyBuf1, k1.keyId, { mode: 'random', query: 'sky', source: 'pixabay', ts: Date.now(), nonce: 'nonce_stale_0004' });
+    const wStale = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envStale
+    });
+    expect(wStale.statusCode).toBe(401);
+    expect(JSON.parse(wStale.body)).toMatchObject({ error: 'ui_key_expired', retryWithHandshake: true });
+
+    const hs2 = await app.inject({
+      method: 'POST',
+      url: '/api/ui/handshake',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: {}
+    });
+    const k2 = JSON.parse(hs2.body);
+    expect(k2.keyId).not.toBe(k1.keyId);
+    const envFresh = encryptUiPayloadAesGcm(Buffer.from(k2.key, 'base64'), k2.keyId, { mode: 'random', query: 'sky', source: 'pixabay', ts: Date.now(), nonce: 'nonce_fresh_0005' });
+    const wFresh = await app.inject({
+      method: 'POST',
+      url: '/api/ui/wallpaper',
+      remoteAddress: uiIp,
+      headers: { ...uiHeaders, cookie: bindCookie },
+      payload: envFresh
+    });
+    expect(wFresh.statusCode).toBe(200);
+
+    // 8. Public API IP quota remains 0 after all UI requests!
+    const quota = JSON.parse((await app.inject({ method: 'GET', url: '/api/public/quota', remoteAddress: uiIp })).body);
+    expect(quota.windows.minute.used).toBe(0);
+    expect(quota.windows.hour.used).toBe(0);
+    expect(quota.windows.day.used).toBe(0);
+
+    // 9. Admin validates uiKeyRotationSeconds range (60-300)
+    const { cookie, csrf } = await loginAdmin(app);
+    const badRot = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { settings: { uiKeyRotationSeconds: 999 } }
+    });
+    expect(badRot.statusCode).toBe(400);
+    const okRot = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings',
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { settings: { uiKeyRotationSeconds: 60 } }
+    });
+    expect(okRot.statusCode).toBe(200);
+    expect(app.uiKeyService.getState().rotationSeconds).toBe(60);
+
+    fetchMock.mockRestore();
+    await app.close();
   });
 });

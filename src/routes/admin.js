@@ -348,6 +348,9 @@ export function registerAdminRoutes(app, { db, config }) {
     if (Object.hasOwn(settings, 'apiRatePerDay') && !validPositive(settings.apiRatePerDay, 1000000)) {
       return reply.code(400).send({ error: 'invalid_rate_limit', field: 'apiRatePerDay', min: 1, max: 1000000 });
     }
+    if (Object.hasOwn(settings, 'uiKeyRotationSeconds') && (!Number.isSafeInteger(Number(settings.uiKeyRotationSeconds)) || Number(settings.uiKeyRotationSeconds) < 60 || Number(settings.uiKeyRotationSeconds) > 300)) {
+      return reply.code(400).send({ error: 'invalid_ui_key_rotation', min: 60, max: 300 });
+    }
     const save = db.transaction(() => {
       const stmt = db.prepare('INSERT INTO settings (key,value,updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP');
       for (const [key, value] of Object.entries(settings)) {

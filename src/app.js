@@ -7,6 +7,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { createCaptchaVerifier } from './captcha/verify.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerRandomRoutes } from './routes/random.js';
+import { registerUiRoutes, ensureUiBindCookie } from './routes/ui.js';
 import { registerNotificationRoutes } from './routes/notifications.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
 import { createAdminConfigRepository, encryptConfig, decryptConfig } from './db/repositories/admin-config.js';
@@ -14,6 +15,7 @@ import { registerSecurity } from './security.js';
 import { hashIp } from './db/repositories/security.js';
 import { createEventNotifier, resolveSiteBaseUrl } from './notifications/dispatcher.js';
 import { getTodayMonitorSummary, purgeOldMonitorLogs, runMonitorCheck } from './services/monitor-service.js';
+import { createUiKeyService, clampUiRotationSeconds } from './services/ui-session.js';
 
 function sha256(value) {
   return createHash('sha256').update(String(value)).digest('hex');
@@ -66,7 +68,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
       }
     }
     try {
-      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','admin.lastObservedOrigin','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay','sourceMonitorIntervalSeconds')").all() || [];
+      const rows = db?.prepare("SELECT key, value FROM settings WHERE key IN ('adminPathDurationSeconds','siteName','siteFavicon','publicBaseUrl','admin.lastObservedOrigin','imageCacheTtlSeconds','imageRecentTtlSeconds','apiRatePerMinute','apiRatePerHour','apiRatePerDay','sourceMonitorIntervalSeconds','uiKeyRotationSeconds')").all() || [];
       const rowMap = new Map(rows.map((r) => [r.key, r.value]));
       if (!rowMap.has('siteFavicon')) runtimeConfig.siteFavicon = config.siteFavicon || '';
       if (!rowMap.has('publicBaseUrl')) runtimeConfig.publicBaseUrl = config.publicBaseUrl || '';
@@ -88,6 +90,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         if (k === 'apiRatePerHour' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 100000) runtimeConfig.apiRatePerHour = Number(val);
         if (k === 'apiRatePerDay' && Number.isSafeInteger(Number(val)) && Number(val) >= 1 && Number(val) <= 1000000) runtimeConfig.apiRatePerDay = Number(val);
         if (k === 'sourceMonitorIntervalSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 60 && Number(val) <= 86400) runtimeConfig.sourceMonitorIntervalSeconds = Number(val);
+        if (k === 'uiKeyRotationSeconds' && Number.isSafeInteger(Number(val)) && Number(val) >= 60 && Number(val) <= 300) runtimeConfig.uiKeyRotationSeconds = Number(val);
       }
     } catch {}
   };
@@ -160,12 +163,18 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   };
 
   let rescheduleEntrypointWatchdog = () => {};
+  const uiKeyService = createUiKeyService({
+    getRotationSeconds: () => runtimeConfig.uiKeyRotationSeconds || 180,
+    getCookieSecret: () => runtimeConfig.adminPassword || runtimeConfig.ipHashSalt || 'omniwall'
+  });
+  app.decorate('uiKeyService', uiKeyService);
   app.decorate('isCaptchaInteractiveReady', isCaptchaInteractiveReady);
   app.decorate('verifyCaptchaIfEnabled', verifyCaptchaIfEnabled);
   app.decorate('reloadRuntimeConfig', () => {
     syncAdminConfig();
     activeVerifier = buildVerifier();
     rescheduleEntrypointWatchdog();
+    uiKeyService.reschedule();
   });
 
   // 2. Rotating admin entrypoint (encrypted at rest via AES-256-GCM; proactive background auto-rotation + guaranteed notification).
@@ -340,7 +349,8 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     };
   };
 
-  const page = async (_request, reply) => {
+  const page = async (request, reply) => {
+    ensureUiBindCookie(request, reply, uiKeyService, runtimeConfig);
     const { siteLogoUrl } = resolvePublicLogo();
     const iconHref = escapeAttr(siteLogoUrl || '/favicon.ico');
     const title = escapeAttr(runtimeConfig.siteName || 'OmniWall');
@@ -402,7 +412,11 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     }
     return reply.send(Buffer.from(parsed.data, 'base64'));
   });
-  app.get('/api/public/config', async () => {
+  app.get('/api/public/config', async (request, reply) => {
+    const fetchSite = String(request.headers['sec-fetch-site'] || '').toLowerCase();
+    if (!fetchSite || fetchSite === 'same-origin' || fetchSite === 'none') {
+      ensureUiBindCookie(request, reply, uiKeyService, runtimeConfig);
+    }
     const { siteLogoUrl, siteLogoSource } = resolvePublicLogo();
     return {
       siteName: runtimeConfig.siteName || 'OmniWall',
@@ -420,6 +434,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
         perDay: Number(runtimeConfig.apiRatePerDay ?? 1500)
       },
       sourceMonitorIntervalSeconds: Number(runtimeConfig.sourceMonitorIntervalSeconds || 600),
+      uiKeyRotationSeconds: clampUiRotationSeconds(runtimeConfig.uiKeyRotationSeconds),
       cacheTtlSeconds: Number(runtimeConfig.imageCacheTtlSeconds || 900)
     };
   });
@@ -562,6 +577,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
   });
 
   registerRandomRoutes(app, { config: runtimeConfig, db });
+  registerUiRoutes(app, { config: runtimeConfig, db });
   registerAdminRoutes(app, { db, config: runtimeConfig });
   registerNotificationRoutes(app, { config: runtimeConfig, db });
   app.decorate('eventNotifier', createEventNotifier({ app, db, config: runtimeConfig }));
@@ -641,6 +657,7 @@ export function buildApp({ config = {}, db, logger = true, https, captchaVerifie
     if (entrypointWatchdogTimer) clearTimeout(entrypointWatchdogTimer);
     if (monitorBootTimer) clearTimeout(monitorBootTimer);
     if (monitorTimer) clearTimeout(monitorTimer);
+    uiKeyService.close();
     db?.close();
   });
 

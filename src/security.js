@@ -92,7 +92,7 @@ function isPublicRateLimitedPath(url) {
   const path = String(url || '').split('?')[0];
   if (path === '/random') return true;
   if (!path.startsWith('/api/')) return false;
-  if (path.startsWith('/api/admin/') || path.startsWith('/api/public/')) return false;
+  if (path.startsWith('/api/admin/') || path.startsWith('/api/public/') || path.startsWith('/api/ui/')) return false;
   return true;
 }
 

@@ -29,6 +29,7 @@ export function loadConfig(overrides = {}) {
     maxRequestBodyBytes: integer(raw.MAX_REQUEST_BODY_BYTES, 1048576, { min: 1024, max: 104857600 }),
     scheduleIntervalSeconds: integer(raw.SCHEDULE_INTERVAL_SECONDS, 900, { min: 30, max: 86400 }),
     sourceMonitorIntervalSeconds: integer(raw.SOURCE_MONITOR_INTERVAL_SECONDS, 600, { min: 60, max: 86400 }),
+    uiKeyRotationSeconds: integer(raw.UI_KEY_ROTATION_SECONDS, 180, { min: 60, max: 300 }),
     logLevel: raw.LOG_LEVEL || 'info',
     captchaProvider: String(raw.CAPTCHA_PROVIDER || raw.CAP_PROVIDER || 'none').toLowerCase(),
     capServerUrl: raw.CAP_SERVER_URL || '',

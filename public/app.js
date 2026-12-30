@@ -342,12 +342,12 @@
       </section>
     `;
 
-    const loadHero = async (reload = false) => {
+    const loadHero = async () => {
       const stage = $('#home-stage');
       const meta = $('#home-meta');
       if (!stage) return;
       stage.innerHTML = `<div class="skeleton">${esc(t('common.loading'))}</div>`;
-      const { ok, data } = await fetchJson(`/api/random?info=true${reload ? '&reload=true' : ''}`);
+      const { ok, data } = await window.OmniWallUiApi.fetchWallpaper({ mode: 'random', query: 'wallpaper', source: 'random' });
       if (!ok || !data.url) {
         stage.innerHTML = `<div class="skeleton">${esc(t('common.noImage'))}</div>`;
         return;
@@ -359,8 +359,8 @@
       }
     };
 
-    $('#home-shuffle')?.addEventListener('click', () => loadHero(true));
-    loadHero(false);
+    $('#home-shuffle')?.addEventListener('click', () => loadHero());
+    loadHero();
 
     fetchJson('/healthz').then(({ ok }) => {
       const dot = $('#health-dot');
@@ -470,7 +470,12 @@
     const runFetch = async () => {
       const stage = $('#explore-stage');
       if (stage) stage.innerHTML = `<div class="skeleton">${esc(t('common.loading'))}</div>`;
-      const { ok, data } = await fetchJson(buildUrl(true));
+      const { ok, data } = await window.OmniWallUiApi.fetchWallpaper({
+        mode: 'random',
+        query: st.query || 'wallpaper',
+        source: st.source || 'random',
+        orientation: st.orientation || ''
+      });
       if (!ok || !data.url) {
         drawCurrent(null);
         toast(data.error || t('common.noImage'), 'err');
@@ -523,14 +528,18 @@
       <div class="gallery-grid" id="feat-grid"></div>
     `;
 
-    const loadGrid = async (reload = false) => {
+    const loadGrid = async () => {
       const grid = $('#feat-grid');
       if (!grid) return;
       grid.innerHTML = Array.from({ length: 6 }, () => `<article class="lg-card gallery-card"><div class="gallery-thumb"><div class="skeleton">${esc(t('common.loading'))}</div></div></article>`).join('');
       const results = [];
       const seen = new Set();
       for (let i = 0; i < 6; i++) {
-        const { ok, data } = await fetchJson(`/api/random?query=${encodeURIComponent(st.category)}&info=true${reload && i === 0 ? '&reload=true' : ''}`);
+        const { ok, data } = await window.OmniWallUiApi.fetchWallpaper({
+          mode: 'random',
+          query: st.category,
+          source: 'random'
+        });
         if (ok && data.url && !seen.has(data.url)) {
           seen.add(data.url);
           results.push(data);
@@ -609,8 +618,10 @@
       const meta = $('#daily-meta');
       const open = $('#daily-open');
       if (stage) stage.innerHTML = `<div class="skeleton">${esc(t('common.loading'))}</div>`;
-      const q = st.orientation ? `&orientation=${encodeURIComponent(st.orientation)}` : '';
-      const { ok, data } = await fetchJson(`/api/daily?info=true${q}`);
+      const { ok, data } = await window.OmniWallUiApi.fetchWallpaper({
+        mode: 'daily',
+        orientation: st.orientation || ''
+      });
       if (!ok || !data.url) {
         if (stage) stage.innerHTML = `<div class="skeleton">${esc(t('common.noImage'))}</div>`;
         return;
@@ -3323,6 +3334,19 @@ Retry-After: 42
               </div>
             </div>
             <div class="field">
+              <label>${esc(t('admin.uiKeyRotationLabel'))}</label>
+              <div class="row">
+                <input class="input w-short" id="ui-rot-input" name="uiKeyRotationSeconds" type="number" min="60" max="300" value="${esc(s.uiKeyRotationSeconds ?? store.pub.uiKeyRotationSeconds ?? 180)}" required>
+                <div class="segmented" id="ui-rot-presets">
+                  <button type="button" class="seg-btn" data-urot="60">1m</button>
+                  <button type="button" class="seg-btn" data-urot="120">2m</button>
+                  <button type="button" class="seg-btn" data-urot="180">3m</button>
+                  <button type="button" class="seg-btn" data-urot="300">5m</button>
+                </div>
+              </div>
+              <span class="field-hint">${esc(t('admin.uiKeyRotationHint'))}</span>
+            </div>
+            <div class="field">
               <label>${esc(t('admin.durationLabel'))}</label>
               <div class="row">
                 <input class="input w-short" id="dur-input" name="adminPathDurationSeconds" type="number" min="300" max="31536000" value="${esc(dur)}" required>
@@ -3419,6 +3443,13 @@ Retry-After: 42
           if (inp) inp.value = btn.dataset.mint;
         });
 
+        $('#ui-rot-presets')?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-urot]');
+          if (!btn) return;
+          const inp = $('#ui-rot-input');
+          if (inp) inp.value = btn.dataset.urot;
+        });
+
         $('#dur-presets')?.addEventListener('click', (e) => {
           const btn = e.target.closest('[data-dur]');
           if (!btn) return;
@@ -3442,6 +3473,7 @@ Retry-After: 42
               imageCacheTtlSeconds: Number(f.get('imageCacheTtlSeconds') || 900),
               imageRecentTtlSeconds: Number(f.get('imageRecentTtlSeconds') || 300),
               sourceMonitorIntervalSeconds: Number(f.get('sourceMonitorIntervalSeconds') || 600),
+              uiKeyRotationSeconds: Number(f.get('uiKeyRotationSeconds') || 180),
               adminPathDurationSeconds: Number(f.get('adminPathDurationSeconds') || 86400)
             };
             await adminApi('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: next }), requireCaptcha: true });
@@ -3552,8 +3584,8 @@ Retry-After: 42
 
   (async () => {
     await refreshPublicConfig();
-    if (!store.ambientUrl) {
-      fetchJson('/api/daily?info=true').then(({ ok, data }) => {
+    if (!store.ambientUrl && window.OmniWallUiApi) {
+      window.OmniWallUiApi.fetchWallpaper({ mode: 'daily' }).then(({ ok, data }) => {
         if (ok && data?.url) setAmbientWallpaper(data.url);
       });
     }
